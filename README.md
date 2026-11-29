@@ -23,7 +23,7 @@ Open `http://<computer-LAN-IP>:3000` in Safari. Keep the computer awake and the 
 
 ## Saved rooms
 
-Enter a Huya room URL or ID and select **Save room**. Saved entries appear below the URL field; select a room to load it, or **Remove** to delete it. Duplicate room links are normalized, and up to 100 rooms can be kept. Saved rooms use browser local storage and survive page reloads and server restarts on the same browser/device and server address. They do not sync between devices; clearing browser data removes them.
+Enter a Huya room URL or ID and select **Save room**. Saved entries appear below the URL field; select a room to load it, or **Remove** to delete it. Duplicate room links are normalized, and up to 100 rooms can be kept. Saved entries show the streamer’s name when Huya can resolve the room. Saved rooms show Online, Offline, Replay, Checking, or Unknown indicators from Huya’s room-status API. Names and statuses refresh in the background once per minute while the page is visible, including for offline rooms. Failed checks show Unknown, and status older than two minutes is treated as stale. The server caches successful metadata checks for 30 seconds. Previously saved room-number entries update automatically in the background, and loading a saved room refreshes its name. If the room is unavailable, its existing label and URL are kept. Saved rooms use browser local storage and survive page reloads and server restarts on the same browser/device and server address. They do not sync between devices; clearing browser data removes them.
 
 ## Playback
 

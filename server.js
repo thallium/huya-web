@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { timingSafeEqual } from 'node:crypto';
-import { AppError, boundedText, fetchMedia, resolveRoom } from './lib/huya.js';
+import { AppError, boundedText, fetchMedia, resolveRoom, resolveRoomMetadata, channelFrom } from './lib/huya.js';
 import { SessionManager, newId, rewritePlaylist } from './lib/sessions.js';
 
 const publicDir=fileURLToPath(new URL('./public/',import.meta.url));
@@ -14,8 +14,8 @@ async function body(req) {
   let text='';for await(const chunk of req){text+=chunk;if(text.length>4096)throw new AppError('Request is too large.',413);}
   try{return JSON.parse(text);}catch{throw new AppError('Invalid JSON request.',400);}
 }
-export function createApp({manager=new SessionManager(),resolver=resolveRoom,authToken=process.env.AUTH_TOKEN||''}={}) {
-  const resolutions=new Map();let resolving=0;
+export function createApp({manager=new SessionManager(),resolver=resolveRoom,metadataResolver=resolveRoomMetadata,authToken=process.env.AUTH_TOKEN||''}={}) {
+  const resolutions=new Map(),metadataCache=new Map();let resolving=0;
   const cleanup=setInterval(()=>{for(const [id,r] of resolutions)if(r.expires<Date.now())resolutions.delete(id);},30000).unref();
   const server=createServer(async(req,res)=>{
     res.setHeader('x-content-type-options','nosniff');res.setHeader('referrer-policy','no-referrer');
@@ -31,9 +31,20 @@ export function createApp({manager=new SessionManager(),resolver=resolveRoom,aut
       }
       if(req.method==='GET' && url.pathname==='/api/health')return json(res,200,{ok:true});
       if(req.method==='POST' && url.pathname==='/api/resolve') {
-        if(resolving>=4 || resolutions.size>=100)throw new AppError('Server is busy. Try again shortly.',429);
-        const input=await body(req);resolving++;
-        let room;try{room=await resolver(input.room);}finally{resolving--;}
+        const input=await body(req);
+        const metadataOnly=input.metadataOnly===true;
+        const channel=metadataOnly?channelFrom(input.room):null;
+        const cached=metadataOnly?metadataCache.get(channel):null;
+        if(cached && cached.expires>Date.now())return json(res,200,cached.info);
+        if(resolving>=4 || (!metadataOnly && resolutions.size>=100))throw new AppError('Server is busy. Try again shortly.',429);
+        resolving++;
+        let room;try{room=await (metadataOnly?metadataResolver:resolver)(input.room);}finally{resolving--;}
+        // Saved-room name lookups must not consume playback resolution slots.
+        if(metadataOnly){
+          if(metadataCache.size>=100)metadataCache.delete(metadataCache.keys().next().value);
+          metadataCache.set(channel,{info:room,expires:Date.now()+30000});
+          return json(res,200,room);
+        }
         const id=newId();resolutions.set(id,{room,expires:Date.now()+5*60*1000});
         return json(res,200,{id,channel:room.channel,title:room.title,author:room.author,streams:room.streams.map(({name,cdn,bitrate,label})=>({name,cdn,bitrate,label}))});
       }

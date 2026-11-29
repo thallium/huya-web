@@ -4,12 +4,16 @@ import {createApp} from '../server.js';
 
 test('HTTP API resolves rooms, starts/stops sessions, rejects injection and cross-origin changes',async()=>{
   const manager={start:async()=>({id:'a'.repeat(48),mode:'hls',playback:'/hls/test/index.m3u8'}),stop:async()=>{},close:async()=>{}};
-  const app=createApp({manager,resolver:async()=>({channel:'660000',title:'Title',author:'Author',streams:[{name:'al_source',cdn:'AL',label:'Source',bitrate:0,flv:'https://private-signed-url'}]})});
+  let metadataCalls=0;
+  const app=createApp({manager,metadataResolver:async()=>{metadataCalls++;return {channel:'660000',title:'Title',author:'Author',status:'offline',checkedAt:123};},resolver:async()=>({channel:'660000',title:'Title',author:'Author',streams:[{name:'al_source',cdn:'AL',label:'Source',bitrate:0,flv:'https://private-signed-url'}]})});
   await new Promise(resolve=>app.server.listen(0,'127.0.0.1',resolve));const base='http://127.0.0.1:'+app.server.address().port;
   const post=(path,data,headers={})=>fetch(base+path,{method:'POST',headers:{'content-type':'application/json',...headers},body:JSON.stringify(data)});
   try {
     const page=await fetch(base);assert.equal(page.status,200);assert.ok((await page.text()).includes('playsinline'));
     let response=await post('/api/resolve',{room:'660000'});assert.equal(response.status,200);const room=await response.json();assert.equal(room.streams[0].flv,undefined);
+    response=await post('/api/resolve',{room:'660000',metadataOnly:true});assert.equal(response.status,200);
+    assert.deepEqual(await response.json(),{channel:'660000',title:'Title',author:'Author',status:'offline',checkedAt:123});
+    response=await post('/api/resolve',{room:'https://www.huya.com/660000',metadataOnly:true});assert.equal(response.status,200);assert.equal((await response.json()).status,'offline');assert.equal(metadataCalls,1);
     response=await post('/api/sessions',{resolution:room.id,stream:'al_source'});assert.equal(response.status,201);
     response=await post('/api/sessions',{resolution:room.id,stream:'https://evil.test'});assert.equal(response.status,400);
     response=await post('/api/resolve',{room:'660000'},{origin:'https://evil.test'});assert.equal(response.status,403);

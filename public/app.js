@@ -14,7 +14,7 @@ function controls(){['load','example'].forEach(id=>$(id).disabled=busy);['cdn','
 function qualities(){const old=$('quality').value;$('quality').replaceChildren();room.streams.filter(s=>s.cdn===$('cdn').value).forEach(s=>$('quality').add(new Option(s.label,s.name)));const preferred=[...$('quality').options].find(o=>o.value.split('_').slice(1).join('_')===old.split('_').slice(1).join('_'));if(preferred)$('quality').value=preferred.value;}
 $('form').addEventListener('submit',async event=>{
   event.preventDefault();if(busy)return;busy=true;room=null;controls();await stop();$('empty').hidden=false;$('badge').textContent='LOADING';message('Looking up room and available streams…');
-  try{room=await api('/api/resolve',{room:$('room').value});$('title').textContent=room.title;$('author').textContent=room.author;$('cdn').replaceChildren();[...new Set(room.streams.map(s=>s.cdn))].forEach(cdn=>$('cdn').add(new Option(cdn,cdn)));qualities();$('badge').textContent='READY';$('status').textContent='Room '+room.channel;message('Room loaded. Choose a quality, then start watching.');}
+  try{room=await api('/api/resolve',{room:$('room').value});updateSavedStreamerName(savedRoomURL(room.channel),room.author);$('title').textContent=room.title;$('author').textContent=room.author;$('cdn').replaceChildren();[...new Set(room.streams.map(s=>s.cdn))].forEach(cdn=>$('cdn').add(new Option(cdn,cdn)));qualities();$('badge').textContent='READY';$('status').textContent='Room '+room.channel;message('Room loaded. Choose a quality, then start watching.');}
   catch(error){message(error.message,true);$('badge').textContent='UNAVAILABLE';$('status').textContent='No room loaded';$('title').textContent='Unable to load room';$('author').textContent='Check the link or try another room.';}
   finally{busy=false;controls();}
 });
@@ -42,6 +42,7 @@ window.addEventListener('pagehide',()=>{if(session)fetch('/api/sessions/'+sessio
 
 const SAVED_ROOMS_KEY = 'huya.savedRooms.v1';
 let savedRooms = [];
+const savedPresence = new Map();
 function savedRoomURL(value) {
   value = String(value || '').trim();
   if (/^[\w-]{1,80}$/.test(value)) return 'https://www.huya.com/' + value;
@@ -68,9 +69,11 @@ function renderSavedRooms() {
     const open = document.createElement('button');
     open.type = 'button'; open.className = 'saved-open';
     open.setAttribute('aria-label', 'Load ' + item.label);
+    const presence = document.createElement('span');
+    presence.className = 'saved-presence'; presence.dataset.url = item.url;
     const label = document.createElement('strong'); label.textContent = item.label;
     const url = document.createElement('span'); url.textContent = item.url;
-    open.append(label, url);
+    open.append(label, presence, url);
     open.addEventListener('click', () => {
       if (busy) return;
       $('room').value = item.url;
@@ -82,6 +85,7 @@ function renderSavedRooms() {
     remove.setAttribute('aria-label', 'Remove ' + item.label + ' from saved rooms');
     remove.addEventListener('click', () => {
       if (!persistSavedRooms(savedRooms.filter(entry => entry.url !== item.url))) return;
+      savedPresence.delete(item.url);
       renderSavedRooms();
       message('Room removed from your saved list.');
       const next = $('saved-list').querySelector('.saved-open');
@@ -91,6 +95,7 @@ function renderSavedRooms() {
     $('saved-list').append(row);
   }
   syncSavedControls();
+  updateSavedPresence();
 }
 function persistSavedRooms(next) {
   try {
@@ -114,7 +119,75 @@ $('save').addEventListener('click', () => {
   if (persistSavedRooms([...savedRooms, {url, label}])) {
     renderSavedRooms();
     message('Room saved. Select it in Saved rooms to load it again.');
+    void refreshSavedRoom(url);
   }
+});
+function updateSavedStreamerName(url, author) {
+  if (typeof author !== 'string' || !author.trim()) return;
+  const label = author.trim().slice(0, 200);
+  if (!savedRooms.some(item => item.url === url && item.label !== label)) return;
+  const next = savedRooms.map(item => item.url === url ? {...item, label} : item);
+  if (persistSavedRooms(next)) renderSavedRooms();
+}
+function updateSavedPresence() {
+  $('saved-list').querySelectorAll('.saved-presence').forEach(badge => {
+    const info = savedPresence.get(badge.dataset.url);
+    const stale = info?.checkedAt && Date.now() - info.checkedAt > 120000;
+    const status = stale ? 'unknown' : info?.status || 'checking';
+    const labels = {online: 'Online', offline: 'Offline', replay: 'Replay', unknown: 'Unknown', checking: 'Checking…'};
+    badge.textContent = labels[status] || labels.unknown;
+    badge.className = 'saved-presence presence-' + status;
+    const item = savedRooms.find(item => item.url === badge.dataset.url);
+    badge.parentElement.setAttribute('aria-label', 'Load ' + (item?.label || 'room') + ', ' + (labels[status] || labels.unknown));
+    badge.title = stale ? 'Status is out of date. It will refresh when this page is active.'
+      : info?.error ? 'Could not check this room. Its status will be retried.'
+      : info?.checkedAt ? 'Last checked ' + new Date(info.checkedAt).toLocaleTimeString()
+      : 'Checking room status';
+  });
+}
+const pendingSavedRoomLookups = new Set();
+async function refreshSavedRoom(url) {
+  if (!savedRooms.some(item => item.url === url) || pendingSavedRoomLookups.has(url)) return;
+  const previous = savedPresence.get(url);
+  if (previous?.checkedAt && Date.now() - previous.checkedAt < 45000) return;
+  pendingSavedRoomLookups.add(url);
+  savedPresence.set(url, {status: 'checking'});
+  updateSavedPresence();
+  try {
+    const info = await api('/api/resolve', {room: url, metadataOnly: true});
+    if (!savedRooms.some(item => item.url === url)) return;
+    savedPresence.set(url, {
+      status: ['online', 'offline', 'replay'].includes(info.status) ? info.status : 'unknown',
+      checkedAt: Number.isFinite(info.checkedAt) ? info.checkedAt : Date.now(),
+    });
+    updateSavedStreamerName(url, info.author);
+  } catch {
+    // A failed request is not evidence that the streamer is offline.
+    savedPresence.set(url, {status: 'unknown', checkedAt: Date.now(), error: true});
+  } finally {
+    pendingSavedRoomLookups.delete(url);
+    updateSavedPresence();
+  }
+}
+let refreshingSavedRooms = false;
+async function refreshSavedRooms() {
+  if (refreshingSavedRooms || document.hidden) return;
+  refreshingSavedRooms = true;
+  try {
+    // Avoid flooding Huya or the server when many rooms are saved.
+    for (const item of [...savedRooms]) {
+      if (document.hidden) break;
+      await refreshSavedRoom(item.url);
+    }
+  } finally { refreshingSavedRooms = false; }
+}
+setInterval(() => {
+  updateSavedPresence();
+  void refreshSavedRooms();
+}, 60000);
+document.addEventListener('visibilitychange', () => {
+  updateSavedPresence();
+  if (!document.hidden) void refreshSavedRooms();
 });
 function readSavedRooms() {
   const stored = JSON.parse(localStorage.getItem(SAVED_ROOMS_KEY) || '[]');
@@ -131,8 +204,9 @@ function readSavedRooms() {
 try { savedRooms = readSavedRooms(); }
 catch { message('Saved rooms could not be read. Browser storage may be unavailable.', true); }
 renderSavedRooms();
+void refreshSavedRooms();
 window.addEventListener('storage', event => {
   if (event.key !== SAVED_ROOMS_KEY && event.key !== null) return;
-  try { savedRooms = readSavedRooms(); renderSavedRooms(); }
+  try { savedRooms = readSavedRooms(); renderSavedRooms(); void refreshSavedRooms(); }
   catch { message('Saved rooms could not be updated from browser storage.', true); }
 });

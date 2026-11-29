@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {channelFrom,parsePage,streamParams,streamsFrom,safeMediaURL} from '../lib/huya.js';
+import {channelFrom,parsePage,streamParams,streamsFrom,safeMediaURL,metadataFromProfile} from '../lib/huya.js';
 import {rewritePlaylist,SessionManager} from '../lib/sessions.js';
 
 const anticode='fm=cHJlZml4XyQwXyQxXyQyXyQz&wsTime=abcdef&ctype=huya_live&fs=bgct';
@@ -46,4 +46,17 @@ test('HLS session cleanup, bounded assets and startup failures',async()=>{
     await assert.rejects(manager.start({},'invalid'),{status:400});
     await assert.rejects(manager.start({},'remux'));assert.equal(manager.sessions.size,0);
   }finally{await manager.close();}
+});
+
+
+test('room status supports offline names and never infers offline from missing data',()=>{
+  const profile={status:200,data:{liveStatus:'ON',profileInfo:{nick:'Streamer'},liveData:{introduction:'Title'}}};
+  const online=metadataFromProfile(profile,'660000');assert.equal(online.status,'online');assert.equal(online.author,'Streamer');assert.ok(Number.isFinite(online.checkedAt));
+  assert.equal(metadataFromProfile({status:200,data:{liveStatus:'REPLAY'}},'123').status,'replay');
+  const offline=metadataFromProfile({status:200,data:{liveStatus:'OFF',profileInfo:{nick:'Offline streamer'},stream:null}},'123');
+  assert.equal(offline.status,'offline');assert.equal(offline.author,'Offline streamer');
+  for(const liveStatus of [undefined,null,'',false,'unexpected'])assert.equal(metadataFromProfile({status:200,data:{liveStatus}},'123').status,'unknown');
+  assert.equal(metadataFromProfile({status:200,data:{realLiveStatus:'OFF'}},'123').status,'offline');
+  assert.throws(()=>metadataFromProfile({status:422,data:null},'123'),{status:404});
+  assert.throws(()=>metadataFromProfile({status:500,data:null},'123'),{status:502});
 });
