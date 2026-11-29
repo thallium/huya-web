@@ -1,0 +1,29 @@
+services:
+  huya-web:
+    image: ${HUYA_IMAGE:-ghcr.io/thallium/huya-web:latest}
+    pull_policy: always
+    init: true
+    restart: unless-stopped
+    ports:
+      - "${HUYA_PORT:-3000}:3000"
+    environment:
+      HOST: 0.0.0.0
+      PORT: "3000"
+      AUTH_TOKEN: ${AUTH_TOKEN:-}
+    stop_grace_period: 15s
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - >-
+          const headers = process.env.AUTH_TOKEN
+          ? { Authorization: 'Basic ' + Buffer.from('health:' + process.env.AUTH_TOKEN).toString('base64') }
+          : {};
+          fetch('http://127.0.0.1:3000/api/health', { headers })
+          .then(response => process.exit(response.ok ? 0 : 1))
+          .catch(() => process.exit(1));
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s

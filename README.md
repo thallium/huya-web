@@ -57,6 +57,31 @@ docker run --rm --init -p 3000:3000 huya-web
 
 Set `-e AUTH_TOKEN` when supplying a password through your shell environment. Hosting must support a long-running Node process, outbound HTTPS, temporary storage, and FFmpeg child processes. The retained `.openai/hosting.json` identifies an unpublished earlier scaffold; this Node/FFmpeg server cannot run on Sites' Cloudflare Worker runtime and has not been published there.
 
+## Docker Compose
+
+Compose deploys `ghcr.io/thallium/huya-web:latest` by default and always checks GHCR for the current image. It does not build locally. The image must first be published by the GitHub Actions workflow.
+
+Copy `compose.yaml` and `.env.example` to the deployment machine, then run from that directory:
+
+```sh
+cp .env.example .env
+docker compose up -d
+```
+
+Open [http://localhost:3000](http://localhost:3000) or `http://<server-IP>:3000` from another device. If port 3000 is already used, set `HUYA_PORT=3001` in `.env` and open port 3001 instead. Set `AUTH_TOKEN` in `.env` to enable password protection; use any username when prompted. Set `HUYA_IMAGE` to another GHCR release tag or commit image if needed.
+
+Private GHCR images require `docker login ghcr.io` first, as described below. To update the running deployment, run `docker compose up -d` again; Compose pulls the image and recreates the service when it changes. The remote machine does not need the source code or Dockerfile.
+
+Useful commands:
+
+```sh
+docker compose logs -f
+docker compose ps
+docker compose down
+```
+
+Compose includes automatic restart, an init process for FFmpeg cleanup, and a health check that also works when password protection is enabled. No data volume is required: playback files are temporary, and saved rooms live in your browser.
+
 ## GitHub Container Registry
 
 The workflow in `.github/workflows/docker-publish.yml` runs tests for pull requests and publishes a multi-platform image after successful tests on pushes to `main`, tags matching `v*`, and manual runs on `main` or version tags. Images support `linux/amd64` and `linux/arm64`.
