@@ -21,6 +21,10 @@ HOST=0.0.0.0 npm start
 
 Open `http://<computer-LAN-IP>:3000` in Safari. Keep the computer awake and the server running. This is a local server, not an Internet deployment.
 
+## Saved rooms
+
+Enter a Huya room URL or ID and select **Save room**. Saved entries appear below the URL field; select a room to load it, or **Remove** to delete it. Duplicate room links are normalized, and up to 100 rooms can be kept. Saved rooms use browser local storage and survive page reloads and server restarts on the same browser/device and server address. They do not sync between devices; clearing browser data removes them.
+
 ## Playback
 
 - **Automatic:** probe the chosen CDN's signed HLS URL; if unavailable, remux its FLV into HLS with FFmpeg.
