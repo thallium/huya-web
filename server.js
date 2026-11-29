@@ -1,0 +1,89 @@
+import { createServer } from 'node:http';
+import { readFile } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
+import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
+import { timingSafeEqual } from 'node:crypto';
+import { AppError, boundedText, fetchMedia, resolveRoom } from './lib/huya.js';
+import { SessionManager, newId, rewritePlaylist } from './lib/sessions.js';
+
+const publicDir=fileURLToPath(new URL('./public/',import.meta.url));
+function json(res,status,data) {res.writeHead(status,{'content-type':'application/json; charset=utf-8','cache-control':'no-store'});res.end(JSON.stringify(data));}
+async function body(req) {
+  let text='';for await(const chunk of req){text+=chunk;if(text.length>4096)throw new AppError('Request is too large.',413);}
+  try{return JSON.parse(text);}catch{throw new AppError('Invalid JSON request.',400);}
+}
+export function createApp({manager=new SessionManager(),resolver=resolveRoom,authToken=process.env.AUTH_TOKEN||''}={}) {
+  const resolutions=new Map();let resolving=0;
+  const cleanup=setInterval(()=>{for(const [id,r] of resolutions)if(r.expires<Date.now())resolutions.delete(id);},30000).unref();
+  const server=createServer(async(req,res)=>{
+    res.setHeader('x-content-type-options','nosniff');res.setHeader('referrer-policy','no-referrer');
+    try {
+      const url=new URL(req.url,'http://localhost');
+      if(authToken) {
+        let provided='';try{const raw=(req.headers.authorization||'').replace(/^Basic /,'');provided=Buffer.from(raw,'base64').toString().split(':').slice(1).join(':');}catch{}
+        if(!provided || Buffer.byteLength(provided)!==Buffer.byteLength(authToken) || !timingSafeEqual(Buffer.from(provided),Buffer.from(authToken))) {res.writeHead(401,{'www-authenticate':'Basic realm="Huya Player"','cache-control':'no-store'});res.end('Enter any username and the server password.');return;}
+      }
+      if(['POST','DELETE'].includes(req.method)) {
+        if(req.headers['sec-fetch-site']==='cross-site')throw new AppError('Cross-site request rejected.',403);
+        if(req.headers.origin){let origin;try{origin=new URL(req.headers.origin);}catch{throw new AppError('Invalid origin.',403);}if(origin.host!==req.headers.host)throw new AppError('Cross-site request rejected.',403);}
+      }
+      if(req.method==='GET' && url.pathname==='/api/health')return json(res,200,{ok:true});
+      if(req.method==='POST' && url.pathname==='/api/resolve') {
+        if(resolving>=4 || resolutions.size>=100)throw new AppError('Server is busy. Try again shortly.',429);
+        const input=await body(req);resolving++;
+        let room;try{room=await resolver(input.room);}finally{resolving--;}
+        const id=newId();resolutions.set(id,{room,expires:Date.now()+5*60*1000});
+        return json(res,200,{id,channel:room.channel,title:room.title,author:room.author,streams:room.streams.map(({name,cdn,bitrate,label})=>({name,cdn,bitrate,label}))});
+      }
+      if(req.method==='POST' && url.pathname==='/api/sessions') {
+        const input=await body(req),r=resolutions.get(input.resolution);
+        if(!r || r.expires<Date.now())throw new AppError('Room link expired. Load the room again.',410);
+        const stream=r.room.streams.find(s=>s.name===input.stream);if(!stream)throw new AppError('Unknown stream.',400);
+        const session=await manager.start(stream,input.mode||'auto');
+        if(res.destroyed){await manager.stop(session.id);return;}
+        return json(res,201,session);
+      }
+      const sessionRoute=url.pathname.match(/^\/api\/sessions\/([a-f0-9]{48})$/);
+      if(sessionRoute && req.method==='DELETE'){await manager.stop(sessionRoute[1]);return json(res,200,{ok:true});}
+      const media=url.pathname.match(/^\/hls\/([a-f0-9]{48})\/([a-f0-9]{48}|index\.m3u8|segment-\d{9}\.ts)$/);
+      if(media && req.method==='GET') {
+        const s=manager.get(media[1]),asset=media[2];
+        if(s.failure)throw new AppError(s.failure);
+        if(s.mode==='remux') {
+          if(asset!=='index.m3u8' && !/^segment-\d{9}\.ts$/.test(asset))throw new AppError('Not found.',404);
+          let data;try{data=await readFile(join(s.directory,asset));}catch(error){if(error.code==='ENOENT')throw new AppError('Segment is no longer available.',404);throw error;}
+          res.writeHead(200,{'content-type':asset.endsWith('.m3u8')?'application/vnd.apple.mpegurl':'video/mp2t','cache-control':'no-store'});return res.end(data);
+        }
+        const target=asset==='index.m3u8'?{url:s.upstream,playlist:true}:s.assets.get(asset);
+        if(!target)throw new AppError('Segment is no longer available.',404);
+        const controller=new AbortController(),abort=()=>controller.abort();res.once('close',abort);
+        try {
+          const response=await fetchMedia(target.url,{headers:req.headers.range?{Range:req.headers.range}:{},signal:AbortSignal.any([controller.signal,AbortSignal.timeout(20000)])});
+          if(target.playlist) {
+            const text=rewritePlaylist(await boundedText(response,1024*1024),response.url||target.url,(value,isPlaylist)=>manager.register(s,value,isPlaylist));
+            res.writeHead(200,{'content-type':'application/vnd.apple.mpegurl','cache-control':'no-store'});res.end(text);
+          } else {
+            const headers={'content-type':response.headers.get('content-type')||'application/octet-stream','cache-control':'no-store'};
+            for(const key of ['content-range','accept-ranges','content-length'])if(response.headers.has(key))headers[key]=response.headers.get(key);
+            res.writeHead(response.status,headers);await pipeline(Readable.fromWeb(response.body),res);
+          }
+        }finally{res.removeListener('close',abort);}
+        return;
+      }
+      if(req.method==='GET') {
+        const files={'/':['index.html','text/html; charset=utf-8'],'/app.js':['app.js','text/javascript'],'/style.css':['style.css','text/css'],'/hls.min.js':['hls.min.js','text/javascript'],'/hls-LICENSE.txt':['hls-LICENSE.txt','text/plain'],'/streamlink-LICENSE.txt':['streamlink-LICENSE.txt','text/plain']};
+        const file=files[url.pathname];if(file){res.setHeader('content-security-policy',"default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; media-src 'self' blob:; connect-src 'self'; worker-src blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'");res.writeHead(200,{'content-type':file[1]});return res.end(await readFile(join(publicDir,file[0])));}
+      }
+      json(res,404,{error:'Not found.'});
+    }catch(error){if(res.headersSent){res.destroy();return;}json(res,error instanceof AppError?error.status:502,{error:error instanceof AppError?error.message:'Unable to reach Huya. Try again or choose another CDN.'});}
+  });
+  server.headersTimeout=15000;server.requestTimeout=60000;
+  return {server,manager,async close(){clearInterval(cleanup);server.closeAllConnections();await new Promise(resolve=>server.close(resolve));await manager.close();}};
+}
+if(process.argv[1]===fileURLToPath(import.meta.url)) {
+  const app=createApp(),host=process.env.HOST||'127.0.0.1',port=Number(process.env.PORT||3000);
+  app.server.listen(port,host,()=>console.log(`Huya player listening on http://${host}:${port}`));
+  for(const signal of ['SIGINT','SIGTERM'])process.once(signal,async()=>{await app.close();process.exit(0);});
+}
