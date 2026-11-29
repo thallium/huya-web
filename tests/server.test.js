@@ -9,7 +9,11 @@ test('HTTP API resolves rooms, starts/stops sessions, rejects injection and cros
   await new Promise(resolve=>app.server.listen(0,'127.0.0.1',resolve));const base='http://127.0.0.1:'+app.server.address().port;
   const post=(path,data,headers={})=>fetch(base+path,{method:'POST',headers:{'content-type':'application/json',...headers},body:JSON.stringify(data)});
   try {
-    const page=await fetch(base);assert.equal(page.status,200);assert.ok((await page.text()).includes('playsinline'));
+    const page=await fetch(base);assert.equal(page.status,200);assert.equal(page.headers.get('cache-control'),'no-cache');
+    const html=await page.text();assert.ok(html.includes('playsinline'));
+    const scriptPath=html.match(/src="(\/app\.js\?v=[a-f0-9]{16})"/)[1];
+    assert.match(html,/href="\/style\.css\?v=[a-f0-9]{16}"/);
+    const script=await fetch(base+scriptPath);assert.equal(script.status,200);assert.equal(script.headers.get('cache-control'),'no-cache');
     let response=await post('/api/resolve',{room:'660000'});assert.equal(response.status,200);const room=await response.json();assert.equal(room.streams[0].flv,undefined);
     response=await post('/api/resolve',{room:'660000',metadataOnly:true});assert.equal(response.status,200);
     assert.deepEqual(await response.json(),{channel:'660000',title:'Title',author:'Author',status:'offline',checkedAt:123});

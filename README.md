@@ -70,7 +70,7 @@ docker compose up -d
 
 Open [http://localhost:3000](http://localhost:3000) or `http://<server-IP>:3000` from another device. If port 3000 is already used, set `HUYA_PORT=3001` in `.env` and open port 3001 instead. Set `AUTH_TOKEN` in `.env` to enable password protection; use any username when prompted. Set `HUYA_IMAGE` to another GHCR release tag or commit image if needed.
 
-Private GHCR images require `docker login ghcr.io` first, as described below. To update the running deployment, run `docker compose up -d` again; Compose pulls the image and recreates the service when it changes. The remote machine does not need the source code or Dockerfile.
+Private GHCR images require `docker login ghcr.io` first, as described below. To update the running deployment, run `docker compose up -d` again; Compose pulls the image and recreates the service when it changes. The remote machine does not need the source code or Dockerfile. Publishing to GHCR does not update an already running container until Compose is run on that machine. After updating the container, reload the page on your phone. HTML and assets require cache revalidation, and JavaScript/CSS URLs include a content hash to pick up changed frontend code. Saved rooms remain in browser local storage.
 
 Useful commands:
 

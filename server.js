@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import { timingSafeEqual } from 'node:crypto';
+import { timingSafeEqual, createHash } from 'node:crypto';
 import { AppError, boundedText, fetchMedia, resolveRoom, resolveRoomMetadata, channelFrom } from './lib/huya.js';
 import { SessionManager, newId, rewritePlaylist } from './lib/sessions.js';
 
@@ -85,7 +85,18 @@ export function createApp({manager=new SessionManager(),resolver=resolveRoom,met
       }
       if(req.method==='GET') {
         const files={'/':['index.html','text/html; charset=utf-8'],'/app.js':['app.js','text/javascript'],'/style.css':['style.css','text/css'],'/hls.min.js':['hls.min.js','text/javascript'],'/hls-LICENSE.txt':['hls-LICENSE.txt','text/plain'],'/streamlink-LICENSE.txt':['streamlink-LICENSE.txt','text/plain']};
-        const file=files[url.pathname];if(file){res.setHeader('content-security-policy',"default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; media-src 'self' blob:; connect-src 'self'; worker-src blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'");res.writeHead(200,{'content-type':file[1]});return res.end(await readFile(join(publicDir,file[0])));}
+        const file=files[url.pathname];
+        if(file){
+          let data=await readFile(join(publicDir,file[0]));
+          if(file[0]==='index.html'){
+            const [script,style]=await Promise.all([readFile(join(publicDir,'app.js')),readFile(join(publicDir,'style.css'))]);
+            const version=createHash('sha256').update(script).update(style).digest('hex').slice(0,16);
+            data=data.toString('utf8').replace('src="/app.js"',`src="/app.js?v=${version}"`).replace('href="/style.css"',`href="/style.css?v=${version}"`);
+          }
+          res.setHeader('content-security-policy',"default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; media-src 'self' blob:; connect-src 'self'; worker-src blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'");
+          res.writeHead(200,{'content-type':file[1],'cache-control':'no-cache'});
+          return res.end(data);
+        }
       }
       json(res,404,{error:'Not found.'});
     }catch(error){if(res.headersSent){res.destroy();return;}json(res,error instanceof AppError?error.status:502,{error:error instanceof AppError?error.message:'Unable to reach Huya. Try again or choose another CDN.'});}
