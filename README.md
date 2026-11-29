@@ -57,6 +57,43 @@ docker run --rm --init -p 3000:3000 huya-web
 
 Set `-e AUTH_TOKEN` when supplying a password through your shell environment. Hosting must support a long-running Node process, outbound HTTPS, temporary storage, and FFmpeg child processes. The retained `.openai/hosting.json` identifies an unpublished earlier scaffold; this Node/FFmpeg server cannot run on Sites' Cloudflare Worker runtime and has not been published there.
 
+## GitHub Container Registry
+
+The workflow in `.github/workflows/docker-publish.yml` runs tests for pull requests and publishes a multi-platform image after successful tests on pushes to `main`, tags matching `v*`, and manual runs on `main` or version tags. Images support `linux/amd64` and `linux/arm64`.
+
+Push this project to a GitHub repository with Actions enabled. Publishing uses the automatic `GITHUB_TOKEN` with `packages: write`; no registry password secret is needed. Organization policies must permit Actions and package creation. The image name is `ghcr.io/<owner>/<repository>` in lowercase.
+
+Published tags:
+
+- `latest` and `main` on the `main` branch.
+- `1.2.3` for a Git tag such as `v1.2.3` (semantic version tags only).
+- `sha-<full-commit-sha>` for each published commit.
+
+Version-tag builds do not change `latest`. To publish a version, push its tag after the source commit is pushed:
+
+```sh
+git tag v1.0.0
+git push origin v1.0.0
+```
+
+You can also select **Actions → Build and publish container → Run workflow** on GitHub. A manual run on a branch other than `main` tests the application but does not publish.
+
+On the destination machine, replace `owner/repository` below with your lowercase GitHub repository name:
+
+```sh
+docker pull ghcr.io/owner/repository:latest
+docker run -d --name huya-web --init --restart unless-stopped \
+  -p 3000:3000 ghcr.io/owner/repository:latest
+```
+
+New GHCR packages are private by default. For a private package, log in on the destination using a personal access token (classic) with `read:packages` before pulling:
+
+```sh
+printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u YOUR_GITHUB_USERNAME --password-stdin
+```
+
+Alternatively, change the package visibility to public in GitHub Packages if you want anonymous pulls. This workflow preserves package visibility. The publishing workflow has not been executed until it is pushed to a configured GitHub remote.
+
 ## API
 
 All routes are same-origin. Mutations reject cross-site browser requests.
