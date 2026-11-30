@@ -7,6 +7,7 @@ import { pipeline } from 'node:stream/promises';
 import { timingSafeEqual, createHash } from 'node:crypto';
 import { AppError, boundedText, fetchMedia, resolveRoom, resolveRoomMetadata, channelFrom } from './lib/huya.js';
 import { SessionManager, newId, rewritePlaylist } from './lib/sessions.js';
+import { ChatHub } from './lib/chat.js';
 
 const publicDir=fileURLToPath(new URL('./public/',import.meta.url));
 function json(res,status,data) {res.writeHead(status,{'content-type':'application/json; charset=utf-8','cache-control':'no-store'});res.end(JSON.stringify(data));}
@@ -14,7 +15,7 @@ async function body(req) {
   let text='';for await(const chunk of req){text+=chunk;if(text.length>4096)throw new AppError('Request is too large.',413);}
   try{return JSON.parse(text);}catch{throw new AppError('Invalid JSON request.',400);}
 }
-export function createApp({manager=new SessionManager(),resolver=resolveRoom,metadataResolver=resolveRoomMetadata,authToken=process.env.AUTH_TOKEN||''}={}) {
+export function createApp({manager=new SessionManager(),chat=new ChatHub(),resolver=resolveRoom,metadataResolver=resolveRoomMetadata,authToken=process.env.AUTH_TOKEN||''}={}) {
   const resolutions=new Map(),metadataCache=new Map();let resolving=0;
   const cleanup=setInterval(()=>{for(const [id,r] of resolutions)if(r.expires<Date.now())resolutions.delete(id);},30000).unref();
   const server=createServer(async(req,res)=>{
@@ -25,11 +26,27 @@ export function createApp({manager=new SessionManager(),resolver=resolveRoom,met
         let provided='';try{const raw=(req.headers.authorization||'').replace(/^Basic /,'');provided=Buffer.from(raw,'base64').toString().split(':').slice(1).join(':');}catch{}
         if(!provided || Buffer.byteLength(provided)!==Buffer.byteLength(authToken) || !timingSafeEqual(Buffer.from(provided),Buffer.from(authToken))) {res.writeHead(401,{'www-authenticate':'Basic realm="Huya Player"','cache-control':'no-store'});res.end('Enter any username and the server password.');return;}
       }
-      if(['POST','DELETE'].includes(req.method)) {
+      if(['POST','DELETE'].includes(req.method) || url.pathname==='/api/chat') {
         if(req.headers['sec-fetch-site']==='cross-site')throw new AppError('Cross-site request rejected.',403);
         if(req.headers.origin){let origin;try{origin=new URL(req.headers.origin);}catch{throw new AppError('Invalid origin.',403);}if(origin.host!==req.headers.host)throw new AppError('Cross-site request rejected.',403);}
       }
       if(req.method==='GET' && url.pathname==='/api/health')return json(res,200,{ok:true});
+      if(req.method==='GET' && url.pathname==='/api/chat') {
+        const channel=channelFrom(url.searchParams.get('room'));
+        const send=(event,data)=>{
+          if(res.destroyed || res.writableEnded)return;
+          if(res.writableLength>65536){res.destroy();return;}
+          if(!res.headersSent)res.writeHead(200,{'content-type':'text/event-stream; charset=utf-8','cache-control':'no-cache, no-transform','connection':'keep-alive','x-accel-buffering':'no'});
+          res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+        };
+        const unsubscribe=chat.subscribe(channel,send);
+        const heartbeat=setInterval(()=>{
+          if(res.writableLength>65536)res.destroy();
+          else if(!res.destroyed)res.write(': keepalive\n\n');
+        },15000).unref();
+        res.once('close',()=>{clearInterval(heartbeat);unsubscribe();});
+        return;
+      }
       if(req.method==='POST' && url.pathname==='/api/resolve') {
         const input=await body(req);
         const metadataOnly=input.metadataOnly===true;
@@ -102,7 +119,7 @@ export function createApp({manager=new SessionManager(),resolver=resolveRoom,met
     }catch(error){if(res.headersSent){res.destroy();return;}json(res,error instanceof AppError?error.status:502,{error:error instanceof AppError?error.message:'Unable to reach Huya. Try again or choose another CDN.'});}
   });
   server.headersTimeout=15000;server.requestTimeout=60000;
-  return {server,manager,async close(){clearInterval(cleanup);server.closeAllConnections();await new Promise(resolve=>server.close(resolve));await manager.close();}};
+  return {server,manager,chat,async close(){clearInterval(cleanup);chat.close();server.closeAllConnections();await new Promise(resolve=>server.close(resolve));await manager.close();}};
 }
 if(process.argv[1]===fileURLToPath(import.meta.url)) {
   const app=createApp(),host=process.env.HOST||'127.0.0.1',port=Number(process.env.PORT||3000);

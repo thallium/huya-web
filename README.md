@@ -35,6 +35,16 @@ iPhone Safari uses its native HLS player. Compatible desktop browsers use bundle
 
 Automatic fallback handles failed HLS startup; it does not switch a running stream after a later segment failure. Try another CDN or conversion mode if playback fails. Huya streams can be offline, geo-restricted, or rejected by a CDN. Load the room again to refresh signatures. Room selections expire after five minutes; playing sessions remain active while media is requested.
 
+## Read-only live chat
+
+Loading a room connects its live chat independently of video playback. The chat panel shows usernames and plain-text messages, supports auto-scroll and clearing, and can be collapsed on iPhone or desktop. Scrolling up pauses auto-scroll. It retains at most 200 messages in the page and does not save chat to disk or browser storage. Chat follows real time and may appear ahead of HLS video.
+
+The Node server subscribes anonymously to Huya's public WebSocket room groups and relays text messages through same-origin Server-Sent Events (`GET /api/chat?room=<room-ID>`). No Huya login is required for this read-only subscription, and the UI has no send-message function. Existing `AUTH_TOKEN` protection also applies to chat.
+
+One upstream connection is shared per room. The server allows up to eight chat rooms and 24 viewer connections, limits forwarded messages to 30 per second per room, disconnects slow viewers, and closes room connections when the last viewer leaves. Connections retry automatically with capped backoff. Collapsing the panel disconnects its viewer; reopening reconnects. Reconnection resumes new messages without backfilling missed messages.
+
+A reverse proxy must allow streaming responses and disable buffering for `/api/chat` (the app sends `X-Accel-Buffering: no` and 15-second keepalives). Outbound HTTPS/WebSocket access to Huya is required. Huya's public chat protocol can change independently of the player. Protocol field references: [huya-danmu](https://github.com/BacooTang/huya-danmu) and [danmaku](https://github.com/IsoaSFlus/danmaku); no upstream generated client code is bundled.
+
 ## Configuration
 
 | Variable | Default | Purpose |

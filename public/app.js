@@ -13,8 +13,8 @@ async function stop() {
 function controls(){['load','example'].forEach(id=>$(id).disabled=busy);['cdn','quality','play'].forEach(id=>$(id).disabled=busy||!room);$('mode').disabled=busy;syncSavedControls();}
 function qualities(){const old=$('quality').value;$('quality').replaceChildren();room.streams.filter(s=>s.cdn===$('cdn').value).forEach(s=>$('quality').add(new Option(s.label,s.name)));const preferred=[...$('quality').options].find(o=>o.value.split('_').slice(1).join('_')===old.split('_').slice(1).join('_'));if(preferred)$('quality').value=preferred.value;}
 $('form').addEventListener('submit',async event=>{
-  event.preventDefault();if(busy)return;busy=true;room=null;controls();await stop();$('empty').hidden=false;$('badge').textContent='LOADING';message('Looking up room and available streams…');
-  try{room=await api('/api/resolve',{room:$('room').value});updateSavedStreamerName(savedRoomURL(room.channel),room.author);$('title').textContent=room.title;$('author').textContent=room.author;$('cdn').replaceChildren();[...new Set(room.streams.map(s=>s.cdn))].forEach(cdn=>$('cdn').add(new Option(cdn,cdn)));qualities();$('badge').textContent='READY';$('status').textContent='Room '+room.channel;message('Room loaded. Choose a quality, then start watching.');}
+  event.preventDefault();if(busy)return;busy=true;room=null;chatChannel=null;stopChat();clearChatMessages();controls();await stop();$('empty').hidden=false;$('badge').textContent='LOADING';message('Looking up room and available streams…');
+  try{room=await api('/api/resolve',{room:$('room').value});updateSavedStreamerName(savedRoomURL(room.channel),room.author);$('title').textContent=room.title;$('author').textContent=room.author;$('cdn').replaceChildren();[...new Set(room.streams.map(s=>s.cdn))].forEach(cdn=>$('cdn').add(new Option(cdn,cdn)));qualities();$('badge').textContent='READY';$('status').textContent='Room '+room.channel;message('Room loaded. Choose a quality, then start watching.');chatChannel=room.channel;startChat();}
   catch(error){message(error.message,true);$('badge').textContent='UNAVAILABLE';$('status').textContent='No room loaded';$('title').textContent='Unable to load room';$('author').textContent='Check the link or try another room.';}
   finally{busy=false;controls();}
 });
@@ -210,3 +210,75 @@ window.addEventListener('storage', event => {
   try { savedRooms = readSavedRooms(); renderSavedRooms(); void refreshSavedRooms(); }
   catch { message('Saved rooms could not be updated from browser storage.', true); }
 });
+
+
+// Chat uses its own connection, independent of video/CDN selection.
+let chatSource = null, chatChannel = null, chatRetryTimer = null;
+function chatState(state, text) {
+  const allowed = ['connecting', 'live', 'reconnecting', 'offline', 'error', 'paused'];
+  $('chat-status').className = 'chat-connection chat-' + (allowed.includes(state) ? state : 'connecting');
+  $('chat-status').textContent = text;
+}
+function stopChat() {
+  clearTimeout(chatRetryTimer); chatRetryTimer = null;
+  if (chatSource) {chatSource.close(); chatSource = null;}
+  chatState('paused', chatChannel ? 'Paused' : 'Load a room');
+}
+function clearChatMessages() {
+  $('chat-messages').replaceChildren();
+  $('chat-empty').hidden = false;
+  $('chat-empty').textContent = chatChannel ? 'Waiting for messages…' : 'Load a room to see its live chat.';
+}
+function appendChatMessage(data) {
+  if (typeof data.author !== 'string' || typeof data.text !== 'string') return;
+  const list = $('chat-messages');
+  const row = document.createElement('li');
+  const name = document.createElement('strong'); name.textContent = data.author.slice(0, 200) + ': ';
+  const content = document.createElement('span'); content.textContent = data.text.slice(0, 2000);
+  row.append(name, content); list.append(row);
+  while (list.children.length > 200) list.firstElementChild.remove();
+  $('chat-empty').hidden = true;
+  if ($('chat-autoscroll').checked) list.scrollTop = list.scrollHeight;
+}
+function startChat() {
+  stopChat();
+  if (!chatChannel || !$('chat-panel').open) return;
+  if (typeof EventSource === 'undefined') {chatState('error', 'Chat unavailable in this browser');return;}
+  chatState('connecting', 'Connecting…');
+  let source;
+  try {source = new EventSource('/api/chat?room=' + encodeURIComponent(chatChannel));}
+  catch {chatState('error', 'Chat unavailable');return;}
+  chatSource = source;
+  source.addEventListener('status', event => {
+    if (chatSource !== source) return;
+    try {
+      const data = JSON.parse(event.data);
+      if (typeof data.message === 'string') chatState(data.state, data.message.slice(0, 100));
+    } catch { /* Ignore malformed events. */ }
+  });
+  source.addEventListener('message', event => {
+    if (chatSource !== source) return;
+    try {appendChatMessage(JSON.parse(event.data));} catch { /* Ignore malformed events. */ }
+  });
+  source.onerror = () => {
+    if (chatSource !== source) return;
+    chatState('reconnecting', 'Reconnecting…');
+    if (source.readyState === EventSource.CLOSED) {
+      source.close(); chatSource = null;
+      chatRetryTimer = setTimeout(startChat, 30000);
+    }
+  };
+}
+$('chat-clear').addEventListener('click', clearChatMessages);
+$('chat-autoscroll').addEventListener('change', () => {
+  if ($('chat-autoscroll').checked) $('chat-messages').scrollTop = $('chat-messages').scrollHeight;
+});
+$('chat-messages').addEventListener('scroll', () => {
+  const list = $('chat-messages');
+  $('chat-autoscroll').checked = list.scrollHeight - list.clientHeight - list.scrollTop < 40;
+});
+$('chat-panel').addEventListener('toggle', () => {
+  if ($('chat-panel').open) startChat(); else stopChat();
+});
+window.addEventListener('pagehide', stopChat);
+window.addEventListener('pageshow', event => {if (event.persisted && chatChannel) startChat();});
