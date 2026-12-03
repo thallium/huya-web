@@ -11,7 +11,7 @@ cd /Users/tuogengchen/dev/huya-web
 npm start
 ```
 
-Open [http://localhost:3000](http://localhost:3000), load a Huya room URL or ID, choose a CDN and quality, and select **Start watching**.
+Open [http://localhost:3000](http://localhost:3000), enter a Huya room URL or ID and select **Watch best quality**. Loading any room, including a saved room, automatically selects its best available browser-compatible stream and starts playback. Source quality ranks above numbered bitrates, matching Streamlink’s `best` selection; otherwise the highest bitrate is chosen. CDN order breaks ties. You can still choose a different CDN/quality and select **Start watching** to reconnect.
 
 To connect from an iPhone on the same Wi-Fi:
 
@@ -31,7 +31,7 @@ Enter a Huya room URL or ID and select **Save room**. Saved entries appear below
 - **Direct HLS:** relay Huya playlists, segments, encryption keys, and initialization data through this server. All playlist references are rewritten to the same origin.
 - **Convert FLV to HLS:** FFmpeg copies H.264 video and encodes audio to AAC. It does not transcode video. Startup can take up to 35 seconds while segments are produced. HEVC-only/HDR-only qualities are excluded.
 
-iPhone Safari uses its native HLS player. Compatible desktop browsers use bundled HLS.js 1.6.15. iPhone autoplay restrictions may require tapping the video play control after startup. Actual on-device playback still needs verification; HTTP media delivery and FFmpeg output are tested separately.
+iPhone Safari uses its native HLS player. Compatible desktop browsers use bundled HLS.js 1.6.15. If the browser blocks autoplay with sound, the player retries muted and shows **Turn on sound**. If autoplay is still blocked, tap the native video play control. Quality selection resets to the best stream every time a room is loaded, even after a previous manual lower-quality selection. Actual on-device playback still needs verification; HTTP media delivery and FFmpeg output are tested separately.
 
 Automatic fallback handles failed HLS startup; it does not switch a running stream after a later segment failure. Try another CDN or conversion mode if playback fails. Huya streams can be offline, geo-restricted, or rejected by a CDN. Load the room again to refresh signatures. Room selections expire after five minutes; playing sessions remain active while media is requested.
 

@@ -6,35 +6,116 @@ async function api(path,data,method='POST') {
   const result=await response.json();if(!response.ok)throw Error(result.error||'Request failed.');return result;
 }
 async function stop() {
-  if(hls){hls.destroy();hls=null;}$('video').pause();$('video').removeAttribute('src');$('video').load();
+  if(hls){hls.destroy();hls=null;}$('video').pause();$('video').removeAttribute('src');$('video').load();$('unmute').hidden=true;
   const old=session;session=null;$('stop').disabled=true;
   if(old)await api('/api/sessions/'+old.id,null,'DELETE').catch(()=>{});
 }
 function controls(){['load','example'].forEach(id=>$(id).disabled=busy);['cdn','quality','play'].forEach(id=>$(id).disabled=busy||!room);$('mode').disabled=busy;syncSavedControls();}
-function qualities(){const old=$('quality').value;$('quality').replaceChildren();room.streams.filter(s=>s.cdn===$('cdn').value).forEach(s=>$('quality').add(new Option(s.label,s.name)));const preferred=[...$('quality').options].find(o=>o.value.split('_').slice(1).join('_')===old.split('_').slice(1).join('_'));if(preferred)$('quality').value=preferred.value;}
-$('form').addEventListener('submit',async event=>{
-  event.preventDefault();if(busy)return;busy=true;room=null;chatChannel=null;stopChat();clearChatMessages();controls();await stop();$('empty').hidden=false;$('badge').textContent='LOADING';message('Looking up room and available streams…');
-  try{room=await api('/api/resolve',{room:$('room').value});updateSavedStreamerName(savedRoomURL(room.channel),room.author);$('title').textContent=room.title;$('author').textContent=room.author;$('cdn').replaceChildren();[...new Set(room.streams.map(s=>s.cdn))].forEach(cdn=>$('cdn').add(new Option(cdn,cdn)));qualities();$('badge').textContent='READY';$('status').textContent='Room '+room.channel;message('Room loaded. Choose a quality, then start watching.');chatChannel=room.channel;startChat();}
-  catch(error){message(error.message,true);$('badge').textContent='UNAVAILABLE';$('status').textContent='No room loaded';$('title').textContent='Unable to load room';$('author').textContent='Check the link or try another room.';}
-  finally{busy=false;controls();}
+function qualities(preserve = true) {
+  const old = $('quality').value;
+  $('quality').replaceChildren();
+  room.streams.filter(stream => stream.cdn === $('cdn').value).forEach(stream => $('quality').add(new Option(stream.label, stream.name)));
+  if (preserve) {
+    const suffix = old.split('_').slice(1).join('_');
+    const preferred = [...$('quality').options].find(option => option.value.split('_').slice(1).join('_') === suffix);
+    if (preferred) $('quality').value = preferred.value;
+  }
+}
+function bestStream(streams) {
+  // Streamlink ranks source above every advertised bitrate; ties retain CDN order.
+  const weight = stream => stream.bitrate === 0 ? Infinity : stream.bitrate;
+  return streams.reduce((best, stream) => !best || weight(stream) > weight(best) ? stream : best, null);
+}
+async function attemptAutoplay(expectedSession) {
+  const video = $('video');
+  try { await video.play(); }
+  catch (error) {
+    if (session !== expectedSession) return;
+    if (error.name === 'NotAllowedError' && !video.muted) {
+      // iPhone Safari permits inline autoplay without sound when audible autoplay is blocked.
+      video.muted = true;
+      try { await video.play(); return; } catch { /* Offer the native play control below. */ }
+    }
+    if (session === expectedSession) message('Stream ready. Tap the video play control to begin.');
+  }
+}
+async function playSelectedStream() {
+  await stop();
+  $('badge').textContent = 'CONNECTING';
+  message('Starting ' + $('quality').selectedOptions[0].textContent + '. Conversion can take up to 35 seconds…');
+  try {
+    const selectedSession = await api('/api/sessions', {resolution: room.id, stream: $('quality').value, mode: $('mode').value});
+    session = selectedSession;
+    $('empty').hidden = true;
+    $('stop').disabled = false;
+    $('unmute').hidden = !$('video').muted;
+    $('status').textContent = $('quality').value + ' · ' + (session.mode === 'hls' ? 'Direct HLS' : 'Server conversion');
+    const video = $('video');
+    message('Stream prepared. Starting playback…');
+    if (video.canPlayType('application/vnd.apple.mpegurl')) {
+      video.src = session.playback;
+      void attemptAutoplay(selectedSession);
+    } else if (window.Hls?.isSupported()) {
+      const currentHls = new Hls({enableWorker: true});
+      hls = currentHls;
+      currentHls.on(Hls.Events.MANIFEST_PARSED, () => {
+        if (session === selectedSession && hls === currentHls) void attemptAutoplay(selectedSession);
+      });
+      currentHls.on(Hls.Events.ERROR, (_, data) => {
+        if (session !== selectedSession || hls !== currentHls || !data.fatal) return;
+        message('Playback interrupted. Try another CDN or playback method.', true);
+        $('badge').textContent = 'ERROR';
+        void stop();
+      });
+      currentHls.loadSource(session.playback);
+      currentHls.attachMedia(video);
+    } else throw Error('This browser cannot play HLS. Try Safari on iPhone or a current desktop browser.');
+  } catch (error) {
+    message(error.message, true); $('badge').textContent = 'ERROR'; await stop();
+  }
+}
+$('form').addEventListener('submit', async event => {
+  event.preventDefault();
+  if (busy) return;
+  busy = true; room = null; chatChannel = null;
+  stopChat(); clearChatMessages(); controls(); await stop();
+  $('empty').hidden = false; $('badge').textContent = 'LOADING';
+  message('Looking up the room and its best quality…');
+  try {
+    room = await api('/api/resolve', {room: $('room').value});
+    updateSavedStreamerName(savedRoomURL(room.channel), room.author);
+    $('title').textContent = room.title; $('author').textContent = room.author;
+    const best = bestStream(room.streams);
+    if (!best) throw Error('No playable streams were found.');
+    $('cdn').replaceChildren();
+    [...new Set(room.streams.map(stream => stream.cdn))].forEach(cdn => $('cdn').add(new Option(cdn, cdn)));
+    $('cdn').value = best.cdn;
+    qualities(false);
+    $('quality').value = best.name;
+    chatChannel = room.channel; startChat();
+    await playSelectedStream();
+  } catch (error) {
+    message(error.message, true); $('badge').textContent = 'UNAVAILABLE';
+    $('status').textContent = 'No stream loaded'; $('title').textContent = 'Unable to load room';
+    $('author').textContent = 'Check the link or try another room.';
+  } finally { busy = false; controls(); }
 });
-$('play').addEventListener('click',async()=>{
-  if(busy||!room)return;busy=true;controls();await stop();$('badge').textContent='CONNECTING';message('Preparing playback. Conversion can take up to 35 seconds…');
-  try{
-    session=await api('/api/sessions',{resolution:room.id,stream:$('quality').value,mode:$('mode').value});
-    $('empty').hidden=true;$('stop').disabled=false;$('status').textContent=$('quality').value+' · '+(session.mode==='hls'?'Direct HLS':'Server conversion');
-    const video=$('video');
-    if(video.canPlayType('application/vnd.apple.mpegurl'))video.src=session.playback;
-    else if(window.Hls?.isSupported()) {hls=new Hls({enableWorker:true});hls.on(Hls.Events.ERROR,(_,data)=>{if(data.fatal){message('Playback interrupted. Start watching again or try another CDN.',true);$('badge').textContent='ERROR';void stop();}});hls.loadSource(session.playback);hls.attachMedia(video);}
-    else throw Error('This browser cannot play HLS. Try Safari on iPhone or a current desktop browser.');
-    video.play().catch(()=>message('Ready. Tap the play control in the video to begin.'));message('Stream prepared. Tap play if it does not start automatically.');
-  }catch(error){message(error.message,true);$('badge').textContent='ERROR';await stop();}
-  finally{busy=false;controls();}
+$('play').addEventListener('click', async () => {
+  if (busy || !room) return;
+  busy = true; controls();
+  try { await playSelectedStream(); } finally { busy = false; controls(); }
+});
+$('unmute').addEventListener('click', () => {
+  $('video').muted = false;
+  if (session) void attemptAutoplay(session);
+});
+$('video').addEventListener('volumechange', () => {
+  $('unmute').hidden = !session || !$('video').muted;
 });
 $('cdn').addEventListener('change',qualities);
 $('stop').addEventListener('click',async()=>{await stop();$('empty').hidden=false;$('badge').textContent='STOPPED';message('Stream stopped.');});
 $('example').addEventListener('click',()=>{$('room').value='660000';$('form').requestSubmit();});
-$('video').addEventListener('playing',()=>{$('badge').textContent='PLAYING';message('Connected.');});
+$('video').addEventListener('playing',()=>{$('badge').textContent='PLAYING';message($('video').muted?'Playing muted. Select Turn on sound to unmute.':'Connected.');});
 $('video').addEventListener('waiting',()=>{if(session)$('badge').textContent='BUFFERING';});
 $('video').addEventListener('error',()=>{if(session){message('Playback failed. Try another CDN or Convert FLV to HLS.',true);$('badge').textContent='ERROR';void stop();}});
 window.addEventListener('pagehide',()=>{if(session)fetch('/api/sessions/'+session.id,{method:'DELETE',keepalive:true}).catch(()=>{});});
