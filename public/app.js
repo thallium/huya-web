@@ -1,14 +1,23 @@
+import {playbackRecoveryReason} from '/playback-recovery.js';
 const $ = id => document.getElementById(id);
 let room, session, hls, busy = false;
+let playbackWanted = false, userPaused = false, playbackEpoch = 0;
+let playbackProgressAt = 0, playbackTime = 0, playbackHasPlayed = false;
+let recoveryInProgress = false, lastRecoveryAt = 0, recoveryHistory = [], activePlayback = null;
+let lastVideoInteraction = 0;
 function message(text,error=false){$('message').textContent=text;$('message').className='message'+(error?' error':'');}
 async function api(path,data,method='POST') {
   const response=await fetch(path,{method,headers:{'content-type':'application/json'},body:data?JSON.stringify(data):undefined});
   const result=await response.json();if(!response.ok)throw Error(result.error||'Request failed.');return result;
 }
-async function stop() {
-  if(hls){hls.destroy();hls=null;}$('video').pause();$('video').removeAttribute('src');$('video').load();$('unmute').hidden=true;
-  const old=session;session=null;$('stop').disabled=true;
-  if(old)await api('/api/sessions/'+old.id,null,'DELETE').catch(()=>{});
+async function stop({internal = false} = {}) {
+  if (!internal) {playbackEpoch++; recoveryHistory = []; activePlayback = null;}
+  playbackWanted = false; userPaused = false;
+  const old = session; session = null;
+  if (hls) {hls.destroy(); hls = null;}
+  $('video').pause(); $('video').removeAttribute('src'); $('video').load();
+  $('unmute').hidden = true; $('stop').disabled = true;
+  if (old) await api('/api/sessions/' + old.id, null, 'DELETE').catch(() => {});
 }
 function controls(){['load','example'].forEach(id=>$(id).disabled=busy);['cdn','quality','play'].forEach(id=>$(id).disabled=busy||!room);$('mode').disabled=busy;syncSavedControls();}
 function qualities(preserve = true) {
@@ -36,16 +45,31 @@ async function attemptAutoplay(expectedSession) {
       video.muted = true;
       try { await video.play(); return; } catch { /* Offer the native play control below. */ }
     }
-    if (session === expectedSession) message('Stream ready. Tap the video play control to begin.');
+    if (session === expectedSession) {
+      if (error.name === 'NotAllowedError') userPaused = true;
+      message('Stream ready. Tap the video play control to begin.');
+    }
   }
 }
-async function playSelectedStream() {
-  await stop();
+async function playSelectedStream({recovering = false, modeOverride} = {}) {
+  const stopping = stop({internal: recovering});
+  const epoch = playbackEpoch;
+  await stopping;
+  if (epoch !== playbackEpoch) return false;
+  playbackWanted = true;
+  const streamName = $('quality').value;
+  const mode = modeOverride || $('mode').value;
   $('badge').textContent = 'CONNECTING';
   message('Starting ' + $('quality').selectedOptions[0].textContent + '. Conversion can take up to 35 seconds…');
   try {
-    const selectedSession = await api('/api/sessions', {resolution: room.id, stream: $('quality').value, mode: $('mode').value});
+    const selectedSession = await api('/api/sessions', {resolution: room.id, stream: streamName, mode});
+    if (epoch !== playbackEpoch || !playbackWanted) {
+      await api('/api/sessions/' + selectedSession.id, null, 'DELETE').catch(() => {});
+      return false;
+    }
     session = selectedSession;
+    activePlayback = {...room.streams.find(stream => stream.name === streamName), mode};
+    playbackProgressAt = Date.now(); playbackTime = 0; playbackHasPlayed = false; userPaused = false;
     $('empty').hidden = true;
     $('stop').disabled = false;
     $('unmute').hidden = !$('video').muted;
@@ -63,16 +87,48 @@ async function playSelectedStream() {
       });
       currentHls.on(Hls.Events.ERROR, (_, data) => {
         if (session !== selectedSession || hls !== currentHls || !data.fatal) return;
-        message('Playback interrupted. Try another CDN or playback method.', true);
-        $('badge').textContent = 'ERROR';
-        void stop();
+        void recoverPlayback('Playback interrupted');
       });
       currentHls.loadSource(session.playback);
       currentHls.attachMedia(video);
     } else throw Error('This browser cannot play HLS. Try Safari on iPhone or a current desktop browser.');
+    return true;
   } catch (error) {
-    message(error.message, true); $('badge').textContent = 'ERROR'; await stop();
+    if (epoch !== playbackEpoch) return false;
+    message(error.message, true); $('badge').textContent = 'ERROR'; await stop({internal: true});
+    return false;
   }
+}
+async function recoverPlayback(reason) {
+  if (!playbackWanted || !session || !room || !activePlayback || busy || recoveryInProgress || document.hidden || Date.now() - lastRecoveryAt < 10000) return;
+  const now = Date.now();
+  recoveryHistory = recoveryHistory.filter(time => now - time < 120000);
+  if (recoveryHistory.length >= 3) {
+    await stop(); $('badge').textContent = 'ERROR';
+    message('The stream keeps disconnecting. Try another CDN or start playback again.', true);
+    return;
+  }
+  const epoch = playbackEpoch, selection = activePlayback, channel = room.channel;
+  const recoveryMode = selection.mode === 'auto' && session.mode === 'hls' ? 'remux' : selection.mode;
+  recoveryInProgress = true; busy = true; lastRecoveryAt = now; recoveryHistory.push(now); controls();
+  $('badge').textContent = 'RECONNECTING';
+  message(reason + '. Refreshing the stream and reconnecting…');
+  try {
+    const refreshed = await api('/api/resolve', {room: channel, fresh: true});
+    if (epoch !== playbackEpoch) return;
+    const selected = refreshed.streams.find(stream => stream.name === selection.name)
+      || refreshed.streams.find(stream => stream.bitrate === selection.bitrate);
+    if (!selected) throw Error('The selected quality is no longer available. Load the room again.');
+    room = refreshed;
+    $('cdn').replaceChildren();
+    [...new Set(room.streams.map(stream => stream.cdn))].forEach(cdn => $('cdn').add(new Option(cdn, cdn)));
+    $('cdn').value = selected.cdn; qualities(false); $('quality').value = selected.name;
+    await playSelectedStream({recovering: true, modeOverride: recoveryMode});
+  } catch (error) {
+    if (epoch !== playbackEpoch) return;
+    await stop({internal: true}); $('badge').textContent = 'ERROR';
+    message('Could not reconnect: ' + error.message, true);
+  } finally { recoveryInProgress = false; busy = false; controls(); }
 }
 $('form').addEventListener('submit', async event => {
   event.preventDefault();
@@ -115,9 +171,32 @@ $('video').addEventListener('volumechange', () => {
 $('cdn').addEventListener('change',qualities);
 $('stop').addEventListener('click',async()=>{await stop();$('empty').hidden=false;$('badge').textContent='STOPPED';message('Stream stopped.');});
 $('example').addEventListener('click',()=>{$('room').value='660000';$('form').requestSubmit();});
-$('video').addEventListener('playing',()=>{$('badge').textContent='PLAYING';message($('video').muted?'Playing muted. Select Turn on sound to unmute.':'Connected.');});
+$('video').addEventListener('playing',()=>{
+  playbackHasPlayed = true; userPaused = false; playbackProgressAt = Date.now(); playbackTime = $('video').currentTime;
+  $('badge').textContent='PLAYING';message($('video').muted?'Playing muted. Select Turn on sound to unmute.':'Connected.');
+});
+$('video').addEventListener('timeupdate',()=>{
+  const time = $('video').currentTime;
+  if (Math.abs(time - playbackTime) > 0.05) {playbackTime = time; playbackProgressAt = Date.now();}
+});
+for (const event of ['pointerdown','touchstart','keydown']) $('video').addEventListener(event,()=>{lastVideoInteraction=Date.now();},{passive:true});
+$('video').addEventListener('pause',()=>{
+  if (!session || !playbackWanted || recoveryInProgress) return;
+  const video = $('video');
+  userPaused = !video.ended && !video.error && (video.readyState >= 3 || Date.now()-lastVideoInteraction < 2000);
+  if (userPaused) $('badge').textContent='PAUSED';
+});
+$('video').addEventListener('play',()=>{if(session){userPaused=false;playbackProgressAt=Date.now();}});
 $('video').addEventListener('waiting',()=>{if(session)$('badge').textContent='BUFFERING';});
-$('video').addEventListener('error',()=>{if(session){message('Playback failed. Try another CDN or Convert FLV to HLS.',true);$('badge').textContent='ERROR';void stop();}});
+$('video').addEventListener('error',()=>{if(session)void recoverPlayback('Playback error');});
+$('video').addEventListener('ended',()=>{if(session){userPaused=false;void recoverPlayback('Live stream ended unexpectedly');}});
+setInterval(()=>{
+  if (!session || busy || recoveryInProgress) return;
+  const video = $('video');
+  const reason = playbackRecoveryReason({wanted:playbackWanted,visible:!document.hidden,userPaused,seeking:video.seeking,error:!!video.error,ended:video.ended,paused:video.paused,readyState:video.readyState,hasPlayed:playbackHasPlayed,now:Date.now(),lastProgressAt:playbackProgressAt});
+  if (reason) void recoverPlayback(reason);
+},5000);
+document.addEventListener('visibilitychange',()=>{playbackProgressAt=Date.now();});
 window.addEventListener('pagehide',()=>{if(session)fetch('/api/sessions/'+session.id,{method:'DELETE',keepalive:true}).catch(()=>{});});
 
 

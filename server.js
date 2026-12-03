@@ -55,7 +55,7 @@ export function createApp({manager=new SessionManager(),chat=new ChatHub(),resol
         if(cached && cached.expires>Date.now())return json(res,200,cached.info);
         if(resolving>=4 || (!metadataOnly && resolutions.size>=100))throw new AppError('Server is busy. Try again shortly.',429);
         resolving++;
-        let room;try{room=await (metadataOnly?metadataResolver:resolver)(input.room);}finally{resolving--;}
+        let room;try{room=await (metadataOnly?metadataResolver:resolver)(input.room,{fresh:input.fresh===true});}finally{resolving--;}
         // Saved-room name lookups must not consume playback resolution slots.
         if(metadataOnly){
           if(metadataCache.size>=100)metadataCache.delete(metadataCache.keys().next().value);
@@ -69,7 +69,10 @@ export function createApp({manager=new SessionManager(),chat=new ChatHub(),resol
         const input=await body(req),r=resolutions.get(input.resolution);
         if(!r || r.expires<Date.now())throw new AppError('Room link expired. Load the room again.',410);
         const stream=r.room.streams.find(s=>s.name===input.stream);if(!stream)throw new AppError('Unknown stream.',400);
-        const session=await manager.start(stream,input.mode||'auto');
+        const session=await manager.start(stream,input.mode||'auto',{refreshStream:async()=>{
+          const refreshed=await resolver(r.room.channel,{fresh:true});
+          return refreshed.streams.find(candidate=>candidate.name===stream.name);
+        }});
         if(res.destroyed){await manager.stop(session.id);return;}
         return json(res,201,session);
       }
@@ -88,9 +91,10 @@ export function createApp({manager=new SessionManager(),chat=new ChatHub(),resol
         if(!target)throw new AppError('Segment is no longer available.',404);
         const controller=new AbortController(),abort=()=>controller.abort();res.once('close',abort);
         try {
-          const response=await fetchMedia(target.url,{headers:req.headers.range?{Range:req.headers.range}:{},signal:AbortSignal.any([controller.signal,AbortSignal.timeout(20000)])});
+          const options={headers:req.headers.range?{Range:req.headers.range}:{},signal:AbortSignal.any([controller.signal,AbortSignal.timeout(20000)])};
+          const response=asset==='index.m3u8'?await manager.fetchPlaylist(s,options):await fetchMedia(target.url,options);
           if(target.playlist) {
-            const text=rewritePlaylist(await boundedText(response,1024*1024),response.url||target.url,(value,isPlaylist)=>manager.register(s,value,isPlaylist));
+            const text=rewritePlaylist(await boundedText(response,1024*1024),response.url||(asset==='index.m3u8'?s.upstream:target.url),(value,isPlaylist)=>manager.register(s,value,isPlaylist));
             res.writeHead(200,{'content-type':'application/vnd.apple.mpegurl','cache-control':'no-store'});res.end(text);
           } else {
             const headers={'content-type':response.headers.get('content-type')||'application/octet-stream','cache-control':'no-store'};
@@ -101,13 +105,13 @@ export function createApp({manager=new SessionManager(),chat=new ChatHub(),resol
         return;
       }
       if(req.method==='GET') {
-        const files={'/':['index.html','text/html; charset=utf-8'],'/app.js':['app.js','text/javascript'],'/style.css':['style.css','text/css'],'/hls.min.js':['hls.min.js','text/javascript'],'/hls-LICENSE.txt':['hls-LICENSE.txt','text/plain'],'/streamlink-LICENSE.txt':['streamlink-LICENSE.txt','text/plain']};
+        const files={'/':['index.html','text/html; charset=utf-8'],'/app.js':['app.js','text/javascript'],'/playback-recovery.js':['playback-recovery.js','text/javascript'],'/style.css':['style.css','text/css'],'/hls.min.js':['hls.min.js','text/javascript'],'/hls-LICENSE.txt':['hls-LICENSE.txt','text/plain'],'/streamlink-LICENSE.txt':['streamlink-LICENSE.txt','text/plain']};
         const file=files[url.pathname];
         if(file){
           let data=await readFile(join(publicDir,file[0]));
           if(file[0]==='index.html'){
-            const [script,style]=await Promise.all([readFile(join(publicDir,'app.js')),readFile(join(publicDir,'style.css'))]);
-            const version=createHash('sha256').update(script).update(style).digest('hex').slice(0,16);
+            const [script,style,recovery]=await Promise.all([readFile(join(publicDir,'app.js')),readFile(join(publicDir,'style.css')),readFile(join(publicDir,'playback-recovery.js'))]);
+            const version=createHash('sha256').update(script).update(style).update(recovery).digest('hex').slice(0,16);
             data=data.toString('utf8').replace('src="/app.js"',`src="/app.js?v=${version}"`).replace('href="/style.css"',`href="/style.css?v=${version}"`);
           }
           res.setHeader('content-security-policy',"default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; media-src 'self' blob:; connect-src 'self'; worker-src blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'");
