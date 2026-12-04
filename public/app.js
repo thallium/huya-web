@@ -5,7 +5,11 @@ let playbackWanted = false, userPaused = false, playbackEpoch = 0;
 let playbackProgressAt = 0, playbackTime = 0, playbackHasPlayed = false;
 let recoveryInProgress = false, lastRecoveryAt = 0, recoveryHistory = [], activePlayback = null;
 let lastVideoInteraction = 0;
-function message(text,error=false){$('message').textContent=text;$('message').className='message'+(error?' error':'');}
+function message(text, error = false) {
+  const target = $('player-view').hidden ? $('message') : $('playback-message');
+  target.textContent = text;
+  target.className = 'message' + (error ? ' error' : '');
+}
 async function api(path,data,method='POST') {
   const response=await fetch(path,{method,headers:{'content-type':'application/json'},body:data?JSON.stringify(data):undefined});
   const result=await response.json();if(!response.ok)throw Error(result.error||'Request failed.');return result;
@@ -19,7 +23,7 @@ async function stop({internal = false} = {}) {
   $('unmute').hidden = true; $('stop').disabled = true;
   if (old) await api('/api/sessions/' + old.id, null, 'DELETE').catch(() => {});
 }
-function controls(){['load','example'].forEach(id=>$(id).disabled=busy);['cdn','quality','play'].forEach(id=>$(id).disabled=busy||!room);$('mode').disabled=busy;syncSavedControls();}
+function controls(){['load','example','browse'].forEach(id=>$(id).disabled=busy);['cdn','quality','play','refresh-stream'].forEach(id=>$(id).disabled=busy||!room);$('mode').disabled=busy;syncSavedControls();}
 function qualities(preserve = true) {
   const old = $('quality').value;
   $('quality').replaceChildren();
@@ -99,6 +103,20 @@ async function playSelectedStream({recovering = false, modeOverride} = {}) {
     return false;
   }
 }
+async function refreshRoomSelection(channel, selection, epoch) {
+  const refreshed = await api('/api/resolve', {room: channel, fresh: true});
+  if (epoch !== playbackEpoch) return false;
+  const selected = refreshed.streams.find(stream => stream.name === selection.name)
+    || refreshed.streams.find(stream => stream.bitrate === selection.bitrate);
+  if (!selected) throw Error('The selected quality is no longer available. Choose another room or quality.');
+  room = refreshed;
+  $('cdn').replaceChildren();
+  [...new Set(room.streams.map(stream => stream.cdn))].forEach(cdn => $('cdn').add(new Option(cdn, cdn)));
+  $('cdn').value = selected.cdn;
+  qualities(false);
+  $('quality').value = selected.name;
+  return true;
+}
 async function recoverPlayback(reason) {
   if (!playbackWanted || !session || !room || !activePlayback || busy || recoveryInProgress || document.hidden || Date.now() - lastRecoveryAt < 10000) return;
   const now = Date.now();
@@ -114,15 +132,7 @@ async function recoverPlayback(reason) {
   $('badge').textContent = 'RECONNECTING';
   message(reason + '. Refreshing the stream and reconnecting…');
   try {
-    const refreshed = await api('/api/resolve', {room: channel, fresh: true});
-    if (epoch !== playbackEpoch) return;
-    const selected = refreshed.streams.find(stream => stream.name === selection.name)
-      || refreshed.streams.find(stream => stream.bitrate === selection.bitrate);
-    if (!selected) throw Error('The selected quality is no longer available. Load the room again.');
-    room = refreshed;
-    $('cdn').replaceChildren();
-    [...new Set(room.streams.map(stream => stream.cdn))].forEach(cdn => $('cdn').add(new Option(cdn, cdn)));
-    $('cdn').value = selected.cdn; qualities(false); $('quality').value = selected.name;
+    if (!await refreshRoomSelection(channel, selection, epoch)) return;
     await playSelectedStream({recovering: true, modeOverride: recoveryMode});
   } catch (error) {
     if (epoch !== playbackEpoch) return;
@@ -148,6 +158,9 @@ $('form').addEventListener('submit', async event => {
     $('cdn').value = best.cdn;
     qualities(false);
     $('quality').value = best.name;
+    $('rooms-view').hidden = true;
+    $('player-view').hidden = false;
+    $('title').focus();
     chatChannel = room.channel; startChat();
     await playSelectedStream();
   } catch (error) {
@@ -160,6 +173,43 @@ $('play').addEventListener('click', async () => {
   if (busy || !room) return;
   busy = true; controls();
   try { await playSelectedStream(); } finally { busy = false; controls(); }
+});
+$('refresh-stream').addEventListener('click', async () => {
+  if (busy || !room) return;
+  const selection = room.streams.find(stream => stream.name === $('quality').value);
+  if (!selection) return;
+  busy = true;
+  controls();
+  $('badge').textContent = 'REFRESHING';
+  message('Getting a fresh stream link…');
+  try {
+    if (await refreshRoomSelection(room.channel, selection, playbackEpoch)) {
+      await playSelectedStream();
+    }
+  } catch (error) {
+    $('badge').textContent = session && !$('video').paused ? 'PLAYING' : session ? 'PAUSED' : 'ERROR';
+    message('Could not refresh the stream: ' + error.message, true);
+  } finally {
+    busy = false;
+    controls();
+  }
+});
+$('browse').addEventListener('click', async () => {
+  if (busy) return;
+  busy = true;
+  controls();
+  chatChannel = null;
+  stopChat();
+  clearChatMessages();
+  const stopping = stop();
+  room = null;
+  $('player-view').hidden = true;
+  $('rooms-view').hidden = false;
+  message('Ready when you are.');
+  $('room').focus();
+  await stopping;
+  busy = false;
+  controls();
 });
 $('unmute').addEventListener('click', () => {
   $('video').muted = false;
