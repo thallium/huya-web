@@ -2,7 +2,6 @@ import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
-import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { timingSafeEqual, createHash } from 'node:crypto';
 import { AppError, boundedText, fetchMedia, resolveRoom, resolveRoomMetadata, channelFrom } from './lib/huya.js';
@@ -99,7 +98,7 @@ export function createApp({manager=new SessionManager(),chat=new ChatHub(),resol
           } else {
             const headers={'content-type':response.headers.get('content-type')||'application/octet-stream','cache-control':'no-store'};
             for(const key of ['content-range','accept-ranges','content-length'])if(response.headers.has(key))headers[key]=response.headers.get(key);
-            res.writeHead(response.status,headers);await pipeline(Readable.fromWeb(response.body),res);
+            res.writeHead(response.status,headers);await pipeline(response.body,res);
           }
         }finally{res.removeListener('close',abort);}
         return;

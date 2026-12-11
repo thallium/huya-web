@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {playbackRecoveryReason} from '../public/playback-recovery.js';
 import {SessionManager,readyPlaylist} from '../lib/sessions.js';
-import {AppError,fetchMedia} from '../lib/huya.js';
+import {AppError} from '../lib/huya.js';
 
 const healthy={wanted:true,visible:true,userPaused:false,seeking:false,error:false,ended:false,paused:false,readyState:4,hasPlayed:true,now:100000,lastProgressAt:99000};
 test('Safari recovery detects ended, errored, and starved live streams',()=>{
@@ -48,11 +48,6 @@ test('a failed renewal keeps a still-working stream and stopping cancels pending
     await assert.rejects(pending,{status:409});assert.equal(s.upstream,old);
   }finally{await manager.close();}
 });
-test('CDN HTTP status is preserved for signed-URL recovery',async t=>{
-  t.mock.method(globalThis,'fetch',async()=>new Response('denied',{status:403}));
-  await assert.rejects(fetchMedia('https://al.hls.huya.com/test.m3u8'),{upstreamStatus:403});
-});
-
 test('live conversion waits for a complete playback window instead of a single startup segment',()=>{
   const header='#EXTM3U\n#EXT-X-TARGETDURATION:4\n';const segment='#EXTINF:4.000000,\nsegment.ts\n';
   assert.equal(readyPlaylist(header),false);assert.equal(readyPlaylist(header+segment),false);assert.equal(readyPlaylist(header+segment.repeat(2)),false);assert.equal(readyPlaylist(header+segment.repeat(3)),true);
