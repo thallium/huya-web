@@ -27,13 +27,13 @@ Enter a Huya room URL or ID and select **Save room**. Saved entries appear below
 
 ## Playback
 
-- **Automatic:** probe the chosen CDN's signed HLS URL; if unavailable or its live playback window is too short, remux its FLV into HLS with FFmpeg.
+- **Automatic:** try the selected CDN’s HLS stream, then convert FLV if HLS is unavailable or has too little buffered video. If startup fails upstream, try up to two other CDNs at the same quality. The player shows each attempt and selects the working CDN.
 - **Direct HLS:** relay Huya playlists, segments, encryption keys, and initialization data through this server. All playlist references are rewritten to the same origin.
 - **Convert FLV to HLS:** FFmpeg copies H.264 video and encodes audio to AAC. It does not transcode video. Startup can take up to 35 seconds while a full live playback window is produced. HEVC-only/HDR-only qualities are excluded.
 
 iPhone Safari uses its native HLS player. Compatible desktop browsers use bundled HLS.js 1.6.15. If the browser blocks autoplay with sound, the player retries muted and shows **Turn on sound**. If autoplay is still blocked, tap the native video play control. Quality selection resets to the best stream every time a room is loaded, even after a previous manual lower-quality selection. Actual on-device playback still needs verification; HTTP media delivery and FFmpeg output are tested separately.
 
-The server refreshes expiring HLS signatures and retries rejected playlist URLs once with a fresh signature. The player also watches for unexpected end/error events and video that stops advancing. In Automatic mode, recovery refreshes the room and reconnects at the same quality through FLV-to-HLS conversion when direct HLS fails. Healthy manual pauses and Stop stream are respected. Recovery is capped at three reconnects in two minutes; if refresh or reconnection fails, start playback again or try another CDN. Explicit Direct HLS mode stays on HLS. Huya streams can be offline, geo-restricted, or rejected by a CDN. Load the room again to refresh signatures. Room selections expire after five minutes; recovery obtains a fresh selection, and playing sessions remain active while media is requested.
+The server refreshes expiring HLS signatures and retries rejected playlist URLs once with a fresh signature. The player also watches for unexpected end/error events and video that stops advancing. The server rejects playlists already marked as ended during startup. Automatic recovery refreshes the room and tries FLV conversion after direct HLS fails. If conversion disconnects, it tries a different CDN at the same quality first when available. Healthy manual pauses and Stop stream are respected. Recovery is capped at three reconnects in two minutes; if refresh or reconnection fails, start playback again or try another CDN. Explicit Direct HLS mode stays on HLS. Huya streams can be offline, geo-restricted, or rejected by a CDN. Load the room again to refresh signatures. Room selections expire after five minutes; recovery obtains a fresh selection, and playing sessions remain active while media is requested.
 
 ## Read-only live chat
 

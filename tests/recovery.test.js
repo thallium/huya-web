@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {playbackRecoveryReason} from '../public/playback-recovery.js';
+import {playbackRecoveryReason, startWithFallback} from '../public/playback-recovery.js';
 import {SessionManager,readyPlaylist} from '../lib/sessions.js';
 import {AppError} from '../lib/huya.js';
 
@@ -52,7 +52,7 @@ test('live conversion waits for a complete playback window instead of a single s
   const header='#EXTM3U\n#EXT-X-TARGETDURATION:4\n';const segment='#EXTINF:4.000000,\nsegment.ts\n';
   assert.equal(readyPlaylist(header),false);assert.equal(readyPlaylist(header+segment),false);assert.equal(readyPlaylist(header+segment.repeat(2)),false);assert.equal(readyPlaylist(header+segment.repeat(3)),true);
   assert.equal(readyPlaylist(header+'#EXTINF:1,\nshort.ts\n'.repeat(3)),false);
-  assert.equal(readyPlaylist(header+segment+'#EXT-X-ENDLIST\n'),true);
+  assert.equal(readyPlaylist(header+segment+'#EXT-X-ENDLIST\n'),false);
 });
 
 test('Automatic mode rejects a short CDN window while explicit HLS remains selectable',async()=>{
@@ -63,4 +63,55 @@ test('Automatic mode rejects a short CDN window while explicit HLS remains selec
     const automatic=await manager.start(stream,'auto');assert.equal(automatic.mode,'remux');assert.equal(conversions,1);
     const direct=await manager.start(stream,'hls');assert.equal(direct.mode,'hls');assert.equal(conversions,1);
   }finally{await manager.close();}
+});
+
+test('ended HLS is never offered as live, even with a full buffer', async () => {
+  const ended = '#EXTM3U\n#EXT-X-TARGETDURATION:4\n' + '#EXTINF:4,\nvideo.ts\n'.repeat(4) + '#EXT-X-ENDLIST\n';
+  assert.equal(readyPlaylist(ended), false);
+  const manager = new SessionManager({fetcher: async () => new Response(ended)});
+  const stream = {hls:'https://al.hls.huya.com/live.m3u8', flv:'https://al.flv.huya.com/live.flv'};
+  try {
+    await assert.rejects(manager.start(stream,'hls'), /already ended/);
+    assert.equal(manager.sessions.size,0);
+    manager.remux = async () => {};
+    assert.equal((await manager.start(stream,'auto')).mode,'remux');
+  } finally { await manager.close(); }
+});
+
+const streams = ['AL','TX','HS','OTHER'].map(cdn => ({cdn, name:cdn+'_source', bitrate:0}));
+const options = {streams:[streams[0], {cdn:'AL',bitrate:500}, ...streams], selected:streams[0], mode:'auto', cancelled:()=>false};
+test('automatic startup skips failed CDNs and retains quality and actual selection', async () => {
+  const calls = [];
+  const start = async (s, mode) => {
+    calls.push([s.cdn, mode]);
+    if (s !== streams[2]) throw new AppError('feed ended');
+    return {id:'working'};
+  };
+  const result = await startWithFallback({...options,start});
+  assert.deepEqual(calls,[['AL','auto'],['TX','auto'],['HS','auto']]);
+  assert.equal(result.stream,streams[2]);
+  assert.equal(result.session.id,'working');
+});
+
+test('recovery rotates a dropped conversion and tries conversion after HLS failure', async () => {
+  const start = async (s,mode) => mode;
+  const converted = await startWithFallback({...options,start,recoveringFrom:'remux'});
+  assert.equal(converted.stream,streams[1]);
+  assert.equal(converted.session,'auto');
+  const direct = await startWithFallback({...options,start,recoveringFrom:'hls'});
+  assert.equal(direct.stream,streams[0]);
+  assert.equal(direct.session,'remux');
+});
+
+test('fallback respects Stop, manual methods, server limits and a three-CDN cap', async () => {
+  for (const [mode,status,count] of [['hls',502,1],['remux',502,1],['auto',429,1],['auto',502,3]]) {
+    let attempts=0;
+    const start=async()=>{attempts++;throw new AppError('unavailable',status);};
+    await assert.rejects(startWithFallback({...options,mode,start}),count===3?/No tested CDN/:/unavailable/);
+    assert.equal(attempts,count);
+  }
+  let attempts=0;
+  const start=async()=>{attempts++;throw new AppError('disconnected');};
+  assert.equal(await startWithFallback({...options,start,cancelled:()=>attempts>0}),null);
+  assert.equal(attempts,1);
 });

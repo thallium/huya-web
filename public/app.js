@@ -1,4 +1,4 @@
-import {playbackRecoveryReason} from '/playback-recovery.js';
+import {playbackRecoveryReason, startWithFallback} from '/playback-recovery.js';
 const $ = id => document.getElementById(id);
 let room, session, hls, busy = false;
 let playbackWanted = false, userPaused = false, playbackEpoch = 0;
@@ -12,10 +12,12 @@ function message(text, error = false) {
 }
 async function api(path,data,method='POST') {
   const response=await fetch(path,{method,headers:{'content-type':'application/json'},body:data?JSON.stringify(data):undefined});
-  const result=await response.json();if(!response.ok)throw Error(result.error||'Request failed.');return result;
+  const result = await response.json().catch(() => null);
+  if (!response.ok || !result) throw Object.assign(Error(result?.error || 'Request failed.'), {status: response.status});
+  return result;
 }
 async function stop({internal = false} = {}) {
-  if (!internal) {playbackEpoch++; recoveryHistory = []; activePlayback = null;}
+  if (!internal) {playbackEpoch++; recoveryHistory = []; lastRecoveryAt = 0; activePlayback = null;}
   playbackWanted = false; userPaused = false;
   const old = session; session = null;
   if (hls) {hls.destroy(); hls = null;}
@@ -55,24 +57,36 @@ async function attemptAutoplay(expectedSession) {
     }
   }
 }
-async function playSelectedStream({recovering = false, modeOverride} = {}) {
+async function playSelectedStream({recoveringFrom, mode = $('mode').value} = {}) {
+  const recovering = !!recoveringFrom;
   const stopping = stop({internal: recovering});
   const epoch = playbackEpoch;
   await stopping;
   if (epoch !== playbackEpoch) return false;
   playbackWanted = true;
-  const streamName = $('quality').value;
-  const mode = modeOverride || $('mode').value;
+  const selected = room.streams.find(stream => stream.name === $('quality').value);
   $('badge').textContent = 'CONNECTING';
-  message('Starting ' + $('quality').selectedOptions[0].textContent + '. Conversion can take up to 35 seconds…');
+  $('stop').disabled = false;
   try {
-    const selectedSession = await api('/api/sessions', {resolution: room.id, stream: streamName, mode});
+    const result = await startWithFallback({
+      streams: room.streams, selected, mode, recoveringFrom,
+      cancelled: () => epoch !== playbackEpoch || !playbackWanted,
+      start: (stream, method) => {
+        message('Connecting to ' + stream.cdn + ' · ' + stream.label + '…');
+        return api('/api/sessions', {resolution: room.id, stream: stream.name, mode: method});
+      },
+    });
+    if (!result) return false;
+    const {session: selectedSession, stream} = result;
     if (epoch !== playbackEpoch || !playbackWanted) {
       await api('/api/sessions/' + selectedSession.id, null, 'DELETE').catch(() => {});
       return false;
     }
     session = selectedSession;
-    activePlayback = {...room.streams.find(stream => stream.name === streamName), mode};
+    activePlayback = {...stream, mode};
+    $('cdn').value = stream.cdn;
+    qualities(false);
+    $('quality').value = stream.name;
     playbackProgressAt = Date.now(); playbackTime = 0; playbackHasPlayed = false; userPaused = false;
     $('empty').hidden = true;
     $('stop').disabled = false;
@@ -118,7 +132,7 @@ async function refreshRoomSelection(channel, selection, epoch) {
   return true;
 }
 async function recoverPlayback(reason) {
-  if (!playbackWanted || !session || !room || !activePlayback || busy || recoveryInProgress || document.hidden || Date.now() - lastRecoveryAt < 10000) return;
+  if (!playbackWanted || userPaused || !session || !room || !activePlayback || busy || recoveryInProgress || document.hidden || Date.now() - lastRecoveryAt < 10000) return;
   const now = Date.now();
   recoveryHistory = recoveryHistory.filter(time => now - time < 120000);
   if (recoveryHistory.length >= 3) {
@@ -127,13 +141,13 @@ async function recoverPlayback(reason) {
     return;
   }
   const epoch = playbackEpoch, selection = activePlayback, channel = room.channel;
-  const recoveryMode = selection.mode === 'auto' && session.mode === 'hls' ? 'remux' : selection.mode;
+  const recoveringFrom = session.mode;
   recoveryInProgress = true; busy = true; lastRecoveryAt = now; recoveryHistory.push(now); controls();
   $('badge').textContent = 'RECONNECTING';
   message(reason + '. Refreshing the stream and reconnecting…');
   try {
     if (!await refreshRoomSelection(channel, selection, epoch)) return;
-    await playSelectedStream({recovering: true, modeOverride: recoveryMode});
+    await playSelectedStream({recoveringFrom, mode: selection.mode});
   } catch (error) {
     if (epoch !== playbackEpoch) return;
     await stop({internal: true}); $('badge').textContent = 'ERROR';

@@ -80,7 +80,8 @@ export function createApp({manager=new SessionManager(),chat=new ChatHub(),resol
       const media=url.pathname.match(/^\/hls\/([a-f0-9]{48})\/([a-f0-9]{48}|index\.m3u8|segment-\d{9}\.ts)$/);
       if(media && req.method==='GET') {
         const s=manager.get(media[1]),asset=media[2];
-        if(s.failure)throw new AppError(s.failure);
+        // Let clients finish already advertised segments while the playlist signals recovery.
+        if (s.failure && asset === 'index.m3u8') throw new AppError(s.failure);
         if(s.mode==='remux') {
           if(asset!=='index.m3u8' && !/^segment-\d{9}\.ts$/.test(asset))throw new AppError('Not found.',404);
           let data;try{data=await readFile(join(s.directory,asset));}catch(error){if(error.code==='ENOENT')throw new AppError('Segment is no longer available.',404);throw error;}
