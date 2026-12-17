@@ -24,6 +24,9 @@ test('matches an independently computed Python signature vector',()=>{
 test('builds HTTPS HLS/FLV variants and excludes HEVC-only qualities',()=>{
   const result=streamsFrom(data);assert.equal(result.streams.length,2);assert.equal(result.streams[0].name,'al_source');
   assert.ok(result.streams[0].hls.startsWith('https://al.hls.huya.com/src/example.m3u8?'));
+  assert.equal(new URL(result.streams[0].hls).searchParams.has('ratio'),false);
+  assert.equal(new URL(result.streams[0].flv).searchParams.get('ratio'),'0');
+  assert.equal(new URL(result.streams[1].hls).searchParams.get('ratio'),'2000');
   assert.ok(result.streams[1].flv.includes('ratio=2000'));assert.equal(result.author,'主播');
 });
 test('rejects arbitrary or insecure media URLs',()=>{

@@ -71,9 +71,9 @@ async function playSelectedStream({recoveringFrom, mode = $('mode').value} = {})
     const result = await startWithFallback({
       streams: room.streams, selected, mode, recoveringFrom,
       cancelled: () => epoch !== playbackEpoch || !playbackWanted,
-      start: (stream, method) => {
-        message('Connecting to ' + stream.cdn + ' · ' + stream.label + '…');
-        return api('/api/sessions', {resolution: room.id, stream: stream.name, mode: method});
+      start: (stream, method, hlsOnly) => {
+        message((hlsOnly ? 'Checking HLS on ' : 'Connecting to ') + stream.cdn + ' · ' + stream.label + '…');
+        return api('/api/sessions', {resolution: room.id, stream: stream.name, mode: method, hlsOnly});
       },
     });
     if (!result) return false;

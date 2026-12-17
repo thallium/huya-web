@@ -21,21 +21,26 @@ export async function startWithFallback({streams, selected, mode, recoveringFrom
       seen.add(stream.cdn);
       if (candidates.length === 3) break;
     }
-    // A disconnected conversion has already exhausted this CDN's automatic path.
     if (recoveringFrom === 'remux') candidates.push(candidates.shift());
   }
-  for (const candidate of candidates) {
+  // Check other HLS lines before opening any FFmpeg process. Avoid immediately
+  // reselecting the HLS feed that just failed in the browser.
+  const attempts = mode === 'auto' ? [
+    ...candidates.filter(s => recoveringFrom !== 'hls' || s !== selected)
+      .map(stream => ({stream, method:'auto', hlsOnly:true})),
+    ...candidates.map(stream => ({stream, method:'remux'})),
+  ] : [{stream:selected, method:mode}];
+  let failure;
+  for (const {stream, method, hlsOnly} of attempts) {
     if (cancelled()) return null;
-    const method = mode === 'auto' && recoveringFrom === 'hls' && candidate === selected ? 'remux' : mode;
     try {
-      const session = await start(candidate, method);
-      return {session, stream: candidate};
+      const session = await start(stream, method, hlsOnly);
+      return {session, stream};
     } catch (error) {
       if (cancelled()) return null;
-      if (![502, 503, 504].includes(error.status) || candidates.length === 1) throw error;
-      if (candidate === candidates.at(-1)) {
-        throw Error('No tested CDN could start live playback at this quality. Try a lower quality or retry later. ' + error.message);
-      }
+      if (![502, 503, 504].includes(error.status) || attempts.length === 1) throw error;
+      failure = error;
     }
   }
+  throw Error('No tested CDN could start live playback at this quality. Try a lower quality or retry later. ' + failure.message);
 }

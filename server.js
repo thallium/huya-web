@@ -68,9 +68,12 @@ export function createApp({manager=new SessionManager(),chat=new ChatHub(),resol
         const input=await body(req),r=resolutions.get(input.resolution);
         if(!r || r.expires<Date.now())throw new AppError('Room link expired. Load the room again.',410);
         const stream=r.room.streams.find(s=>s.name===input.stream);if(!stream)throw new AppError('Unknown stream.',400);
-        const session=await manager.start(stream,input.mode||'auto',{refreshStream:async()=>{
+        const session=await manager.start(stream,input.mode||'auto',{hlsOnly:input.hlsOnly===true,refreshStream:async()=>{
           const refreshed=await resolver(r.room.channel,{fresh:true});
-          return refreshed.streams.find(candidate=>candidate.name===stream.name);
+          if (refreshed.channel !== r.room.channel ||
+              (r.room.liveId && refreshed.liveId !== r.room.liveId)) return undefined;
+          return refreshed.streams.find(candidate => candidate.name === stream.name &&
+            candidate.bitrate === stream.bitrate && candidate.cdn === stream.cdn);
         }});
         if(res.destroyed){await manager.stop(session.id);return;}
         return json(res,201,session);

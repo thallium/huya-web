@@ -30,3 +30,31 @@ test('optional server password protects pages and API',async()=>{
   const app=createApp({authToken:'test-password'});await new Promise(resolve=>app.server.listen(0,'127.0.0.1',resolve));const base='http://127.0.0.1:'+app.server.address().port;
   try{assert.equal((await fetch(base)).status,401);assert.equal((await fetch(base+'/api/health',{headers:{authorization:'Basic '+Buffer.from('user:test-password').toString('base64')}})).status,200);}finally{await app.close();}
 });
+
+test('HLS renewal stays on the original broadcast, CDN and bitrate', async () => {
+  let renew;
+  const manager={
+    async start(stream,mode,{refreshStream}) {renew=refreshStream;return {id:'b'.repeat(48),mode};},
+    async close() {},
+  };
+  const stream={name:'al_source',cdn:'AL',bitrate:0,hls:'https://al.hls.huya.com/current.m3u8'};
+  const original={channel:'660000',liveId:'broadcast1',streams:[stream]};
+  let room=original;
+  const app=createApp({manager,authToken:'',resolver:async()=>room});
+  await new Promise(resolve=>app.server.listen(0,'127.0.0.1',resolve));
+  const post=async(path,data)=>fetch('http://127.0.0.1:'+app.server.address().port+path,{
+    method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(data),
+  });
+  try {
+    const selection=await (await post('/api/resolve',{room:'660000'})).json();
+    assert.equal(selection.streams[0].hls,undefined);
+    const started=await post('/api/sessions',{resolution:selection.id,stream:stream.name,mode:'hls'});
+    assert.equal(started.status,201);
+    for (const change of [{channel:'123'}, {liveId:'broadcast2'}, {streams:[{...stream,cdn:'TX'}]}, {streams:[{...stream,bitrate:500}]}]) {
+      room={...original,...change};
+      assert.equal(await renew(),undefined);
+    }
+    room={...original,streams:[{...stream,hls:'https://al.hls.huya.com/new.m3u8'}]};
+    assert.equal((await renew()).hls,room.streams[0].hls);
+  } finally {await app.close();}
+});
