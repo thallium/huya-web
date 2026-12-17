@@ -115,3 +115,31 @@ test('fallback respects Stop, manual methods, server limits and a three-CDN cap'
   assert.equal(await startWithFallback({...options,start,cancelled:()=>attempts>0}),null);
   assert.equal(attempts,1);
 });
+
+test('short automatic HLS windows require advancing, downloadable media', async () => {
+  const stream = {hls:'https://al.hls.huya.com/live.m3u8',flv:'https://al.flv.huya.com/live.flv'};
+  const window = n => '#EXTM3U\n#EXT-X-TARGETDURATION:5\n#EXT-X-MEDIA-SEQUENCE:' + n + '\n' +
+    [n,n+1,n+2].map(i => '#EXTINF:1,\n'+i+'.ts\n').join('');
+  await Promise.all(['live','stale','ended','missing','html','unsafe','empty'].map(async scenario => {
+    let calls=0, probe;
+    const manager=new SessionManager({fetcher:async url=>{
+      if (calls++ === 0) return new Response(window(10));
+      if (url===stream.hls) {
+        if (scenario==='stale') return new Response(window(10));
+        if (scenario==='ended') return new Response(window(11)+'#EXT-X-ENDLIST\n');
+        if (scenario==='unsafe') return new Response(window(11).replace('13.ts','http://localhost/13.ts'));
+        return new Response(window(11));
+      }
+      probe=url;
+      if (scenario==='missing') throw new AppError('missing');
+      if (scenario==='html') return new Response('<html>error</html>',{headers:{'content-type':'text/html'}});
+      return new Response(new Uint8Array(scenario==='empty'?0:188));
+    }});
+    manager.remux=async()=>{};
+    try {
+      const result=await manager.start(stream,'auto');
+      assert.equal(result.mode,scenario==='live'?'hls':'remux',scenario);
+      assert.equal(probe,['stale','ended','unsafe'].includes(scenario)?undefined:'https://al.hls.huya.com/13.ts',scenario);
+    } finally {await manager.close();}
+  }));
+});

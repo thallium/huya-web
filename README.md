@@ -27,7 +27,7 @@ Enter a Huya room URL or ID and select **Save room**. Saved entries appear below
 
 ## Playback
 
-- **Automatic:** try the selected CDN’s HLS stream, then convert FLV if HLS is unavailable or has too little buffered video. If startup fails upstream, try up to two other CDNs at the same quality. The player shows each attempt and selects the working CDN.
+- **Automatic:** try the selected CDN’s HLS stream, then convert FLV if HLS is unavailable or fails validation. For short live windows, the server checks for at least three segments, an advancing playlist and a downloadable new segment within the 12-second HLS startup budget. If startup fails upstream, try up to two other CDNs at the same quality. The player shows each attempt and selects the working CDN.
 - **Direct HLS:** relay Huya playlists, segments, encryption keys, and initialization data through this server. All playlist references are rewritten to the same origin.
 - **Convert FLV to HLS:** FFmpeg copies H.264 video and encodes audio to AAC. It does not transcode video. Startup can take up to 35 seconds while a full live playback window is produced. HEVC-only/HDR-only qualities are excluded.
 
