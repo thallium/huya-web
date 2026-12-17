@@ -41,8 +41,8 @@ test('CDN authorization failure refreshes a signed URL and retries only once',as
   try{
     const result=await manager.start({hls:old},'hls',{refreshStream:async()=>{refreshes++;return {hls:fresh};}});
     await manager.fetchPlaylist(manager.get(result.id));
-    // Startup, rejection, replacement validation, then one playback retry.
-    assert.equal(requests,4);assert.equal(refreshes,1);
+    // Startup, two rejections, replacement validation, then one playback retry.
+    assert.equal(requests,5);assert.equal(refreshes,1);
     manager.fetcher=async()=>{throw denied();};await assert.rejects(manager.fetchPlaylist(manager.get(result.id)),{upstreamStatus:403});assert.equal(refreshes,1);
   }finally{await manager.close();}
 });
@@ -216,4 +216,104 @@ test('automatic selection checks all HLS lines before a single conversion', asyn
     await assert.rejects(manager.start({flv:'AL.flv'},'hls'),/No HLS/);
     assert.equal(manager.sessions.size,1);
   } finally {await manager.close();}
+});
+
+function liveWindow(sequence, segment, extra='') {
+  return '#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:' + sequence + '\n' + extra +
+    [segment,segment+1,segment+2].map(n=>'#EXTINF:2,\n'+n+'.ts?signature='+sequence+'\n').join('');
+}
+
+test('renewal preserves the browser timeline across resets, late responses and subsequent updates', async () => {
+  const old='https://al.hls.huya.com/before.m3u8', fresh='https://al.hls.huya.com/after.m3u8';
+  let n=5, late;
+  const manager=new SessionManager({fetcher:async url=>{
+    if (url===fresh) return new Response(liveWindow(n,n));
+    if (late) return new Promise(resolve=>{late=resolve;});
+    return new Response(liveWindow(1004,4));
+  }});
+  try {
+    const {id}=await manager.start({hls:old},'hls',{refreshStream:async()=>({hls:fresh})});
+    const session=manager.get(id);
+    late=true;
+    const pending=manager.readLivePlaylist(session);
+    assert.equal(await manager.renewStream(session,true),true);
+    late(new Response(liveWindow(1004,4)));
+    const first=await pending;
+    assert.equal(first.url,fresh);
+    assert.match(first.text,/MEDIA-SEQUENCE:1005\n/);
+    assert.match(first.text,/7\.ts\?signature=5/);
+    n=8;
+    assert.match((await manager.readLivePlaylist(session)).text,/MEDIA-SEQUENCE:1008\n/);
+  } finally {await manager.close();}
+});
+
+test('renewal rejects an unanchored rewind or an encrypted sequence reset',async()=>{
+  const old='https://al.hls.huya.com/old.m3u8', fresh='https://al.hls.huya.com/new.m3u8';
+  for (const next of [liveWindow(1,27),liveWindow(1,5,'#EXT-X-KEY:METHOD=AES-128,URI="key"\n')]) {
+    const manager=new SessionManager({fetcher:async url=>new Response(url===old?liveWindow(1004,4):next)});
+    try {
+      const {id}=await manager.start({hls:old},'hls',{refreshStream:async()=>({hls:fresh})});
+      const session=manager.get(id);
+      assert.equal(await manager.renewStream(session,true),false);
+      assert.equal(session.upstream,old);
+    } finally {await manager.close();}
+  }
+});
+
+test('a transient playlist 403 recovers without replacing the signed URL', async () => {
+  let requests=0, refreshes=0;
+  const manager=new SessionManager({fetcher:async()=>{
+    if (++requests===2) throw Object.assign(new AppError('rejected'),{upstreamStatus:403});
+    return playlist();
+  }});
+  try {
+    const {id}=await manager.start({hls:'https://al.hls.huya.com/live.m3u8'},'hls',{refreshStream:async()=>{refreshes++;}});
+    const session=manager.get(id);
+    assert.match((await manager.readLivePlaylist(session)).text,/segment.ts/);
+    assert.equal(requests,3);
+    assert.equal(refreshes,0);
+  } finally {await manager.close();}
+});
+
+test('Direct HLS recovery skips missing segments, stays at source quality and never converts',async()=>{
+  const calls=[];
+  const manager=new SessionManager({fetcher:async url=>{
+    const {hostname,pathname}=new URL(url);
+    if (pathname.endsWith('.m3u8')) return new Response('#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:42\n#EXT-X-TARGETDURATION:3\n'+
+      [42,43,44].map(n=>'#EXTINF:3,\n'+n+'.ts\n').join(''));
+    if (hostname.startsWith('tx.')) throw new AppError('missing segment');
+    return new Response(new Uint8Array(188));
+  }});
+  const start=(stream,mode,hlsOnly)=>{
+    calls.push([stream.name,mode,hlsOnly]);
+    return manager.start({hls:'https://'+stream.cdn.toLowerCase()+'.hls.huya.com/live.m3u8'},mode,{hlsOnly});
+  };
+  try {
+    const result=await startWithFallback({...options,mode:'hls',recoveringFrom:'hls',start});
+    assert.equal(result.stream,streams[2]);
+    assert.deepEqual(calls,[['TX_source','hls',true],['HS_source','hls',true]]);
+    assert.equal(manager.sessions.size,1);
+  } finally {await manager.close();}
+});
+
+test('Direct HLS recovery retries the original line last and respects Stop',async()=>{
+  const calls=[];
+  const config={...options,mode:'hls',recoveringFrom:'hls',selected:streams[1],start:async stream=>{
+    calls.push(stream.cdn);
+    if(stream!==streams[1])throw new AppError('rejected');
+    return {mode:'hls'};
+  }};
+  await startWithFallback(config);
+  assert.deepEqual(calls,['HS','OTHER','TX']);
+  calls.length=0;
+  assert.equal(await startWithFallback({...config,cancelled:()=>calls.length>0}),null);
+  assert.deepEqual(calls,['HS']);
+});
+
+test('HLS recovers earlier only when previously playing and out of buffer',()=>{
+  const stalled={...healthy,mode:'hls',readyState:2,lastProgressAt:90000};
+  assert.equal(playbackRecoveryReason(stalled),'Live stream stopped advancing');
+  for(const change of [{lastProgressAt:90001},{readyState:3},{hasPlayed:false},{mode:'remux'},{userPaused:true},{seeking:true},{visible:false}]) {
+    assert.equal(playbackRecoveryReason({...stalled,...change}),null);
+  }
 });

@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { timingSafeEqual, createHash } from 'node:crypto';
 import { AppError, boundedText, fetchMedia, resolveRoom, resolveRoomMetadata, channelFrom } from './lib/huya.js';
-import { SessionManager, newId, rewritePlaylist } from './lib/sessions.js';
+import { SessionManager, newId, rewritePlaylist, playbackEvent } from './lib/sessions.js';
 import { ChatHub } from './lib/chat.js';
 
 const publicDir=fileURLToPath(new URL('./public/',import.meta.url));
@@ -95,16 +95,28 @@ export function createApp({manager=new SessionManager(),chat=new ChatHub(),resol
         const controller=new AbortController(),abort=()=>controller.abort();res.once('close',abort);
         try {
           const options={headers:req.headers.range?{Range:req.headers.range}:{},signal:AbortSignal.any([controller.signal,AbortSignal.timeout(20000)])};
-          const response=asset==='index.m3u8'?await manager.fetchPlaylist(s,options):await fetchMedia(target.url,options);
           if(target.playlist) {
-            const text=rewritePlaylist(await boundedText(response,1024*1024),response.url||(asset==='index.m3u8'?s.upstream:target.url),(value,isPlaylist)=>manager.register(s,value,isPlaylist));
+            let playlist;
+            if (asset === 'index.m3u8') playlist = await manager.readLivePlaylist(s, options);
+            else {
+              const response = await fetchMedia(target.url, options);
+              playlist = {text: await boundedText(response, 1024*1024), url: response.url || target.url};
+            }
+            const text=rewritePlaylist(playlist.text,playlist.url,(value,isPlaylist)=>manager.register(s,value,isPlaylist));
             res.writeHead(200,{'content-type':'application/vnd.apple.mpegurl','cache-control':'no-store'});res.end(text);
           } else {
+            const response = await fetchMedia(target.url, options);
             const headers={'content-type':response.headers.get('content-type')||'application/octet-stream','cache-control':'no-store'};
             for(const key of ['content-range','accept-ranges','content-length'])if(response.headers.has(key))headers[key]=response.headers.get(key);
             res.writeHead(response.status,headers);await pipeline(response.body,res);
           }
-        }finally{res.removeListener('close',abort);}
+        } catch (error) {
+          if (!controller.signal.aborted && Date.now() - (s.lastErrorLog || 0) >= 5000) {
+            s.lastErrorLog = Date.now();
+            playbackEvent(s, 'hls-request-failed', {playlist:target.playlist, status:error.upstreamStatus || error.status || 502});
+          }
+          throw error;
+        } finally {res.removeListener('close',abort);}
         return;
       }
       if(req.method==='GET') {

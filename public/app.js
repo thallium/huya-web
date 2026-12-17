@@ -257,7 +257,7 @@ $('video').addEventListener('ended',()=>{if(session){userPaused=false;void recov
 setInterval(()=>{
   if (!session || busy || recoveryInProgress) return;
   const video = $('video');
-  const reason = playbackRecoveryReason({wanted:playbackWanted,visible:!document.hidden,userPaused,seeking:video.seeking,error:!!video.error,ended:video.ended,paused:video.paused,readyState:video.readyState,hasPlayed:playbackHasPlayed,now:Date.now(),lastProgressAt:playbackProgressAt});
+  const reason = playbackRecoveryReason({mode:session.mode,wanted:playbackWanted,visible:!document.hidden,userPaused,seeking:video.seeking,error:!!video.error,ended:video.ended,paused:video.paused,readyState:video.readyState,hasPlayed:playbackHasPlayed,now:Date.now(),lastProgressAt:playbackProgressAt});
   if (reason) void recoverPlayback(reason);
 },5000);
 document.addEventListener('visibilitychange',()=>{playbackProgressAt=Date.now();});
